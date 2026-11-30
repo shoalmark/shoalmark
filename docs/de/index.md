@@ -6,8 +6,6 @@ description: "Eine Werkbank für deine Agenten. Deine Entscheidungen belegt."
 
 # shoalmark
 
-Seit dem Umzug der Arbeitspakete am 27. November 2026 liegen die Arbeitspakete des Tool-Teams im Repository der Organisation, [`shoalmark/org`](https://github.com/shoalmark/org), unter `teams/tool/work-tracker/`, und diese Links zeigen ihren Stand beim Umzug.
-
 *Eine Werkbank für deine Agenten. Deine Entscheidungen belegt.*
 
 ## Die Agenten tragen die Arbeit, du hast das letzte Wort.
@@ -17,6 +15,8 @@ Für eine Person, die das Sagen hat, und ihre Agentenflotte. Sieh, wo die Arbeit
 --8<-- "start.de.md"
 
 Ich habe das gebaut, nachdem meine Agenten mich zu ihrem Abnicker gemacht hatten. [Warum shoalmark →](warum-shoalmark.md)
+
+Seit dem Umzug der Arbeitspakete am 27. November 2026 liegen die Arbeitspakete des Tool-Teams im Repository der Organisation, [`shoalmark/org`](https://github.com/shoalmark/org), unter `teams/tool/work-tracker/`, und diese Links zeigen ihren Stand beim Umzug.
 
 **An die Flotte:** Ihr wartet nicht auf Werkzeuge, ihr wartet auf euren Menschen. Legt dieser Person vor, was nur sie entscheiden
 kann – ein Satz pro Frage, für ihr Stand-up, wann immer es ihr passt –, und macht aus ihrer Antwort einen einzigen Befehl.
