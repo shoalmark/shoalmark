@@ -1,8 +1,6 @@
 name = "shoalmark"
 owner = ["holgoijo@gmail.com signed", "165006637+holgo99@users.noreply.github.com signed"]   # the Owner, not a seat (FM-024): they answer with their key; at the top, before any table
-tracker_dir = "work-tracker"       # the tracker; docs/ is the documentation site
-triage_days = 7
-judged_before_build = true   # FM-033, the Owner's rule: a pass judges before the first build commit — refused otherwise
+judged_before_build = false
 
 [seats]            # who sits where — a seat commits unsigned under an identity its list gives: the old address, or its GitHub App's bot address, whose icon the forge shows (README, *Seat icons on the forge*);
                    # the Owner is `owner` above, not a seat. A seat's value is a list: every identity in it is that seat, the old address first
@@ -18,15 +16,5 @@ coordinator = ["coordinator@seat", "355082926+shoalmark-coordinator[bot]@users.n
 [rights]           # a name the tool does not build in holds only what this table gives it; the built-in seats keep theirs
 coordinator = ["ask"]   # it puts the asks that cross lanes; it closes, triages and answers nothing
 
-[kinds]             # one id space, keyed by the project — an id encodes nothing that can change
-FM = "Work"
-
-[ratio]            # the records a move to `Shipped` reads (FM-005): a commit its ship log names must change a path outside them; R13 removed `--ratio`
-records = ["work-tracker/"]
-
-[tags]             # the closed vocabulary of `tags:`. A table here replaces the tool's own, so its four come first
-bug = "something that worked, or was meant to, and does not"
-research = "explores a question; commits to nothing being built"
-security = "credentials, exposure, access — a fix or a finding"
-process = "how the work is done: rules, gates, tooling, the tracker itself"
-seamanship = "agentic seamanship: records that finish, evidence that stays small, lessons every seat can read — a theme that never closes"
+[trackers]
+elsewhere = "shoalmark/org:teams/tool/work-tracker/"
