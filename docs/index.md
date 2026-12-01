@@ -7,8 +7,6 @@ template: landing.html
 
 # shoalmark
 
-Since the tracker cut of 27 November 2026, the tool team's trackers are kept in the organisation's repository, [`shoalmark/org`](https://github.com/shoalmark/org), at `teams/tool/work-tracker/`, and these links show them as they stood at the cut.
-
 *A workbench for your agents. Your decisions on record.*
 
 ## The agents do the work; you have the final word.
@@ -18,6 +16,8 @@ For one person in charge and their agent fleet. See where the work stands, what 
 --8<-- "start.en.md"
 
 I built this after my agents turned me into their rubber stamp. [Why shoalmark →](why-shoalmark.md)
+
+Since the tracker cut of 27 November 2026, the tool team's trackers are kept in the organisation's repository, [`shoalmark/org`](https://github.com/shoalmark/org), at `teams/tool/work-tracker/`, and these links show them as they stood at the cut.
 
 **To the fleet:** you do not wait for tools, you wait for your human. Put to them what only they can decide, as one
 sentence per question, for their stand-up, whenever it suits them, and make their answer one command.
