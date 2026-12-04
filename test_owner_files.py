@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shlex
 from pathlib import Path
 import subprocess
@@ -91,11 +92,26 @@ class Repo:
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(value if isinstance(value, bytes) else value.encode())
 
-    def commit(self, message, who=SEAT, key=None, committer=None):
-        self.git("add", "-A")
+    def commit(self, message, who=SEAT, key=None, committer=None, add=True):
+        if add:
+            self.git("add", "-A")
         signing = ["-c", f"user.signingkey={self.area / key}"] if key else []
         self.git(*signing, "commit", "-q", *(["-S"] if key else []), "-m", message, author=who, committer=committer)
         return self.git("rev-parse", "HEAD")[:7]
+
+    def regrade(self, mode):
+        """Stage the kept file under the Git mode `mode`, its object id the one HEAD holds. The working file takes the
+        executable bit with it, so that a later `add` keeps it where the file system records modes."""
+        oid = self.git("rev-parse", "HEAD:" + FILE)
+        self.git("update-index", "--cacheinfo", f"{mode},{oid},{FILE}")
+        if mode == "100755":
+            (self.root / FILE).chmod(0o755)
+        assert self.git("ls-files", "--stage", "--", FILE).split()[:2] == [mode, oid]
+
+    def regraded(self, mode, who=SEAT, key=None):
+        """A commit that changes the kept file's mode and nothing else."""
+        self.regrade(mode)
+        return self.commit("Change the mode", who, key, add=False)
 
     def cli(self, args, who=SEAT, committer=None, tool=None):
         program = [sys.executable, "-I"]
@@ -118,13 +134,42 @@ class Repo:
 
 
 CHECK = ("--check",)
+SECTION = ("queue_section",)                      # not a flag: `--queue`, then the queue section other runs end with
+SECTION_MARK = b"\n--- queue section ---\n"
+WAITING = "wait: TRIAGE.md changed unsigned"
+MODE_WORDS = "changes the mode of the file kept by `owner_files`"
+
+
+def queue_row(said):
+    """The fields of the one line `said` holds for pull request 1: its number, action, branch and head, and detail. [] where
+    it holds no such line, or more than one."""
+    rows = [re.split(r" {2,}", line.strip()) for line in said.decode().splitlines() if line.strip().startswith("PR 1 ")]
+    return rows[0] if len(rows) == 1 else []
+
+
+def waiting(head, detail):
+    """A claim on the queue's row: it waits for a refused change, `head` in the branch column, `detail` the whole detail."""
+    return lambda said: queue_row(said) == ["PR 1", WAITING, f"work @ {head}", detail]
+
+
+def same_row(said):
+    """A claim on one run of `queue_section_beside`: the section's row holds the fields of `--queue`'s."""
+    queued, _, section = said.partition(SECTION_MARK)
+    return bool(queue_row(queued)) and queue_row(section) == queue_row(queued)
 
 
 def cases(r, row):
-    """Yield the entry point, expected exit, and text distinguishing this rule from other refusals."""
+    """Yield the entry point, expected exit, and what distinguishes this rule from other refusals: text the run says, or a
+    claim on all it says."""
     def edit(who=SEAT, key=None, committer=None, path=FILE):
         r.write(path, "size = 2\n")
         return r.commit("Change the size", who, key, committer)
+
+    def follow():
+        """A later commit that changes no kept file, so the head is not the commit that did."""
+        r.write("notes.txt", "An ordinary note.\n")
+        r.commit("Add a note")
+        return r.git("rev-parse", "HEAD")[:7]
 
     if row in (1, 2, 3, 5, 6, 8, 10, 13, 16, 17, 22):
         if row == 16:
@@ -140,7 +185,7 @@ def cases(r, row):
         elif row in (8, 22):
             yield CHECK, 0, ("none changes them or their signers file",)
         elif row == 10:
-            yield ("--queue",), 0, ("wait: TRIAGE.md changed unsigned", sha)
+            yield ("--queue",), 0, (waiting(follow(), sha),)
         elif row == 16:
             r.land()
             yield CHECK, 0, ("0 commit(s) on", "none changes them or their signers file")
@@ -260,31 +305,83 @@ def cases(r, row):
         r.write(FILE, b"\xfe\n")
         sha = r.commit("Other bytes")
         yield CHECK, 4, (sha, FILE, "1 refused")
+    elif row in (28, 29):
+        mode = "100755" if row == 28 else "120000"
+        sha = r.regraded(mode)
+        yield CHECK, 4, (sha, FILE, MODE_WORDS, f"from `100644` to `{mode}`", "its author", fm.GUARD_WAY)
+    elif row == 30:
+        r.regrade("100755")
+        message = r.area / "message"
+        message.write_text("Change the mode\n", encoding="utf-8")
+        yield (("--each-project", "--commit-msg", str(message)), 4,
+               ("refused: this commit", FILE, MODE_WORDS, "from `100644` to `100755`", "its author"))
+    elif row in (31, 34):
+        sha = r.regraded("100755")
+        head = follow()
+        yield (("--queue",), 0, (waiting(head, sha),)) if row == 31 else (SECTION, 0, (same_row,))
+    elif row == 32:
+        r.git("switch", "-q", "-c", "moded", "main")
+        r.regraded("100755", OWNER, "owner")
+        r.git("switch", "-q", "-c", "worded", "main")
+        edit(OWNER, "owner")
+        r.git("switch", "-q", "-c", "join", "moded")
+        r.git("merge", "-q", "--no-ff", "--no-commit", "worded")
+        assert r.git("ls-files", "--stage", "--", FILE).split()[:2] == ["100755", r.git("rev-parse", "worded:" + FILE)]
+        sha = r.commit("Join the two")
+        yield CHECK, 4, (sha, FILE, MODE_WORDS, "an entry no parent had", "its author",
+                         "3 commit(s) change the files or their list, 1 refused")
+    elif row == 33:
+        r.regraded("100755", OWNER, "owner")
+        # a tool that compares object ids alone sees no change here: its summary is the one this control can hold it to
+        counted = ("1 commit(s) change the files or their list, each the Owner's own commit" if hasattr(fm, "owner_file_entries")
+                   else "0 commit(s) change the files or their list")
+        yield CHECK, 0, ("1 commit(s) on", counted)
 
 
-def queue(r, who, committer):
+@contextlib.contextmanager
+def forge(r):
+    """The forge's answer for a fixture: one pull request, its head the checkout's, and nothing else."""
     pr = {"number": 1, "headRefName": "work", "headRefOid": r.git("rev-parse", "HEAD"), "baseRefName": "main"}
     with patch.object(fm, "forge_prs", return_value=([pr], "")), patch.object(fm, "forge_closed", return_value=[]), \
             patch.object(fm, "pushed_branches", return_value=[]):
+        yield
+
+
+def queue(r, who, committer):
+    with forge(r):
         return r.inside(("--queue",), who, committer)
 
 
-def queue_process(r):
-    """Run the CLI in a child with the forge response supplied as fixture input."""
+def queue_section_beside(r, who, committer):
+    """`--queue`, then `queue_section` over the same forge answer: both outputs, the mark between them."""
+    with forge(r):
+        code, queued, wrong = r.inside(("--queue",), who, committer)
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, environment(who, committer), clear=True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            fm.configure(r.root)
+            fm.queue_section()
+    return code, queued + SECTION_MARK + out.getvalue().encode(), wrong + err.getvalue().encode()
+
+
+FIXTURE_RUNS = {"--fixture-queue": queue, "--fixture-section": queue_section_beside}
+
+
+def queue_process(r, flag="--fixture-queue"):
+    """Run one of `FIXTURE_RUNS` in a child, the forge response supplied as fixture input."""
     program = [sys.executable, "-I"]
     if sys.pycache_prefix:
         program += ["-X", f"pycache_prefix={sys.pycache_prefix}"]
-    child = subprocess.run([*program, str(Path(__file__)), "--fixture-queue", str(r.root)], cwd=r.root,
+    child = subprocess.run([*program, str(Path(__file__)), flag, str(r.root)], cwd=r.root,
                            env=environment(SEAT, SEAT), capture_output=True)
     return child.returncode, child.stdout, child.stderr
 
 
 def satisfies(result, code, words):
     actual, out, err = result
-    return actual == code and all(w.encode() in out + err for w in words)
+    return actual == code and all(w(out + err) if callable(w) else w.encode() in out + err for w in words)
 
 
-def run_checks(*, results=None, rows=range(1, 28), mutants=True):
+def run_checks(*, results=None, rows=range(1, 35), mutants=True):
     results = [] if results is None else results
     with tempfile.TemporaryDirectory(prefix="owner-files-") as tmp:
         for row in rows:
@@ -293,11 +390,16 @@ def run_checks(*, results=None, rows=range(1, 28), mutants=True):
             for n, (args, code, words, *people) in enumerate(cases(r, row), 1):
                 who, committer = people or (SEAT, SEAT)
                 def observe():
-                    return queue(r, who, committer) if args == ("--queue",) else r.inside(args, who, committer)
+                    if args == ("--queue",):
+                        return queue(r, who, committer)
+                    return queue_section_beside(r, who, committer) if args == SECTION else r.inside(args, who, committer)
                 said = observe()
                 label = f"R{row}.{n}"
                 results.append((label, satisfies(said, code, words), str(said)))
-                said = queue_process(r) if args == ("--queue",) else r.cli(args, who, committer)
+                if args == ("--queue",):
+                    said = queue_process(r)
+                else:
+                    said = queue_process(r, "--fixture-section") if args == SECTION else r.cli(args, who, committer)
                 results.append((label + " CLI", satisfies(said, code, words), str(said)))
                 for name, old, new, numbers in MUTANTS if mutants else ():
                     if (row not in numbers and (row, n) not in numbers) or (row == 9 and n == 4):
@@ -325,19 +427,35 @@ MUTANTS = (
     ("triage_guard", 'guard_walk("HEAD", "^" + trunk,', 'guard_walk("HEAD",', (16,)),
     ("owner_file_changes", "variant_changes(files, sorted(paths))", "[]", (12,)),
     ("read_config", 'if "owner_files" in out:', 'if False:', (14,)),
+    ("triage_reading", '"wait: TRIAGE.md changed unsigned", refused[0][0][:7]', '"wait: TRIAGE.md changed unsigned", "0000000"', (10,)),
+    ("elsewhere_run", "if summary:", "if False:", (23,)),
+    ("owner_file_entries", "entry = (mode, oid)", 'entry = ("", oid)', (28,)),
+    ("owner_file_entries", "entry = (mode, oid)", 'entry = (mode.replace("120000", "100644"), oid)', (29,)),
+    ("triage_pending", "owner_file_entries(revisions, paths, env)",
+     '{k: v and ("", v[1]) for k, v in owner_file_entries(revisions, paths, env).items()}', (30,)),
+    ("guard_walk", "entries = owner_file_entries(revs_, paths_kept)",
+     'entries = {k: v and ("", v[1]) for k, v in owner_file_entries(revs_, paths_kept).items()}', (31,)),
+    ("kept_changes", "if now in had:",
+     'if now in had or kind == "owner_files" and now and all(any(h and h[i] == now[i] for h in had) for i in (0, 1)):', (32,)),
+    ("owner_file_verdicts", "verdict, why = owner_file_identity(fields[:2], fields[2:], owners)",
+     'verdict, why = ("refused", "a change of mode") if any("mode" in w[1] for w in what) else owner_file_identity(fields[:2], fields[2:], owners)', (33,)),
+    ("queue_section", "queue_lines(queue_actions(prs, pushed_branches(prs)))",
+     'queue_lines([(p, k, a, "") for p, k, a, _d in queue_actions(prs, pushed_branches(prs))])', (34,)),
+    ("queue_section", "queue_lines(queue_actions(prs, pushed_branches(prs)))",
+     'queue_lines([(p, k, "merge", d) for p, k, _a, d in queue_actions(prs, pushed_branches(prs))])', (34,)),
 )
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--fixture-queue"]:
+    if sys.argv[1:2] and sys.argv[1] in FIXTURE_RUNS:
         repo = Repo.__new__(Repo)
         repo.root = Path(sys.argv[2])
-        status, stdout, stderr = queue(repo, SEAT, SEAT)
+        status, stdout, stderr = FIXTURE_RUNS[sys.argv[1]](repo, SEAT, SEAT)
         sys.stdout.buffer.write(stdout)
         sys.stderr.buffer.write(stderr)
         sys.exit(status)
     selected = [int(arg) for arg in sys.argv[1:] if arg.isdecimal()]
-    checks = run_checks(rows=selected or range(1, 28), mutants="--no-mutants" not in sys.argv)
+    checks = run_checks(rows=selected or range(1, 35), mutants="--no-mutants" not in sys.argv)
     for label, ok, detail in checks:
         print(f"{'ok' if ok else 'FAIL'} {label}" + ("" if ok else " " + detail))
     sys.exit(int(not all(ok for _, ok, _ in checks)))

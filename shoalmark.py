@@ -10268,13 +10268,29 @@ def unwritten(k, section):
 
 
 def kept_changes(path, now, before, kind="signers"):
-    """[("signers", what it did, the file, "")] — what one commit does to a file the guard keeps beside the two sections, the
-    signers file (AU-19): its text against its parent's, a merge's against every parent's, as `section_changes` reads them."""
+    """[(kind, what it did, the file, the rest of the phrase)] — what one commit does to a file the guard keeps beside the two
+    sections: `now` against its parent's, a merge's against every parent's, as `section_changes` reads them. The signers file
+    (AU-19) is compared by its text. A file `owner_files` keeps is compared by its whole Git entry (`owner_file_entries`), None
+    where nothing is there: a change of mode is a change, and a merge's mode and object id are one parent's together, never
+    each taken from another."""
     had = [b for b in before] or [None]
     if now in had:
         return []
     name = f"`{path}`"
     file = "the signers file" if kind == "signers" else "the file kept by `owner_files`"
+    held = [h for h in had if h]
+    if kind == "owner_files" and now is not None and held:
+        mode, oid = now
+        if len(before) <= 1 and held[0][0] != mode:
+            moved = f"from `{held[0][0]}` to `{mode}`"
+            if held[0][1] == oid:
+                return [(kind, "changes the mode of " + file, name, moved)]
+            return [(kind, "changes " + file, name, "and its mode " + moved)]
+        if len(before) > 1:
+            if any(h[1] == oid for h in held):
+                return [(kind, "changes the mode of " + file, name, f"to `{mode}`, an entry no parent had")]
+            if all(h[0] != mode for h in held):
+                return [(kind, "brings a text and a mode into " + file, name, "that no parent had")]
     if len(before) > 1:
         return [(kind, "brings a text into " + file, name, "that no parent had")]
     verb = "writes" if had[0] is None else "deletes or moves" if now is None else "changes"
@@ -10300,8 +10316,9 @@ def guard_paths(trunk):
     return signers_paths(trunk), set(view[7]) if view else set()
 
 
-def owner_file_changes(revisions, views, paths, files, blobs, config):
-    """Changes to the list, its files and their folded spellings. Blob IDs compare arbitrary bytes."""
+def owner_file_changes(revisions, views, paths, files, entries, config):
+    """Changes to the list, its files and their folded spellings. `entries` are the kept files' Git entries (`owner_file_entries`);
+    one git cannot give is refused, as a view that cannot be read is."""
     rev, *parents = revisions
     now = views[rev]
     changes = []
@@ -10312,23 +10329,53 @@ def owner_file_changes(revisions, views, paths, files, blobs, config):
     elif now[7] not in ([views[r][7] for r in parents] or [()]):
         changes.append(("owner_files", "changes which files", "`owner_files`", "keeps"))
     for path in sorted(paths):
-        changes += kept_changes(path, blobs.get(f"{rev}:{path}"), [blobs.get(f"{p}:{path}") for p in parents], "owner_files")
+        entry, before = entries.get(f"{rev}:{path}"), [entries.get(f"{p}:{path}") for p in parents]
+        unlisted = [r for r, e in zip(revisions, (entry, *before)) if e == ENTRY_UNREAD]
+        if unlisted:
+            changes.append(("owner_files", "changes the file kept by `owner_files`", f"`{path}`",
+                            f"where its Git entry cannot be compared — git gives no one readable entry for it at {view_label(unlisted[0])}"))
+        else:
+            changes += kept_changes(path, entry, before, "owner_files")
     for _, verb, name, tail in variant_changes(files, sorted(paths)):
         changes.append(("owner_files", verb, name, tail + ", kept by `owner_files`"))
     return changes
 
 
-def owner_file_blobs(revisions, paths, env=None):
-    """Object names are sufficient to compare files of any size and encoding."""
-    specs = [f"{r}:{p}" for r in revisions for p in sorted(paths)]
-    if not specs:
-        return {}
-    result = vcs_process("git", "cat-file", "--batch-check=%(objectname)", input="\n".join(specs) + "\n",
-                         cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env or nested_git_env())
-    lines = result.stdout.splitlines()
-    if result.returncode or len(lines) != len(specs):
-        raise SystemExit("cannot compare files kept by `owner_files`: git could not list their objects")
-    return {s: None if line == s + " missing" else line for s, line in zip(specs, lines)}
+ENTRY_UNREAD = "unread"         # a kept path's Git entry that git cannot give: never absent, and never equal to another
+
+
+def owner_file_entries(revisions, paths, env=None):
+    """{`<rev>:<path>`: the whole Git entry of a path `owner_files` keeps, (mode, object id)} — None where nothing is there,
+    `ENTRY_UNREAD` where git cannot list it, lists more than one for the path, or holds it unmerged. A commit's entries are its
+    tree's (`git ls-tree`); "" is the commit being made, its entries the index's (`git ls-files --stage`, `env` the hook's).
+    The object id compares files of any size and encoding; the mode tells a file from an executable and from a symlink that
+    holds the same bytes. A path is matched byte for byte, never as a pattern. One git call a revision, none where no path
+    is kept."""
+    names = sorted(paths)
+    got = {}
+    for rev in revisions if names else ():
+        args = (["ls-tree", "-t", "-z", "--full-tree", rev, "--", *(f":(literal){p}" for p in names)] if rev else
+                ["ls-files", "--stage", "-z", "--full-name", "--", *(f":(top,literal){p}" for p in names)])
+        result = vcs_process("git", "-c", "core.precomposeunicode=false", *args, cwd=ROOT, capture_output=True, env=env or nested_git_env())
+        listed = {}
+        for record in result.stdout.split(b"\0"):
+            meta, tab, name = record.partition(b"\t")
+            if tab:
+                listed.setdefault(name.decode("utf-8", "replace"), []).append(meta.decode("ascii", "replace").split())
+        for path in names:
+            found = listed.get(path, [])
+            entry = None
+            if result.returncode or len(found) > 1:
+                entry = ENTRY_UNREAD
+            elif found:
+                fields = found[0]                       # a tree's: mode, type, object id; the index's: mode, object id, stage
+                if len(fields) != 3 or not rev and fields[2] != "0":
+                    entry = ENTRY_UNREAD
+                else:
+                    mode, oid = fields[0], fields[2] if rev else fields[1]
+                    entry = (mode, oid)
+            got[f"{rev}:{path}"] = entry
+    return got
 
 
 def did_words(what):
@@ -10418,11 +10465,11 @@ def guard_walk(*revs, keys=(), unread=False, owner_files=None):
     paths_kept = owner_files if owner_files is not None else set()
     if unread:
         paths_kept.update(path for view in views.values() for path in view[7])
-    blobs = owner_file_blobs(revs_, paths_kept)
+    entries = owner_file_entries(revs_, paths_kept)
     changed = [(c, subject, next((views[r][1] for r in (c, *ps) if views[r][1]), "TRIAGE.md"),
                 guard_changes(views[c], [views[p] for p in ps], [w for k in keys for w in kept_changes(k, kept.get(f"{c}:{k}"), [kept.get(f"{p}:{k}") for p in ps])],
                               files, prefix, keys, unread, lambda c=c: tree_paths(c))
-                + owner_file_changes((c, *ps), views, paths_kept, files, blobs, prefix + CONFIG_NAME))
+                + owner_file_changes((c, *ps), views, paths_kept, files, entries, prefix + CONFIG_NAME))
                for c, ps, subject, files in commits]
     rows, paths = [row for row in changed if row[3]], {c: files for c, _ps, _s, files in commits}
     # another project's commit is its own check's (`other_project_changes`): its paths, named from the top, taken from the project root.
@@ -10914,7 +10961,7 @@ def triage_pending(subject, *, include_file_change=False):
                          staged, prefix, keys, bool(why), lambda: tree_paths("", env))
     brought = guard_walk(*heads, "--not", *parents[:1], *([trunk] if trunk else []), keys=keys, owner_files=paths, unread=bool(why))[1] if heads else []
     revisions = ["", *parents]
-    files = owner_file_changes(revisions, views, paths, staged, owner_file_blobs(revisions, paths, env), prefix + CONFIG_NAME)
+    files = owner_file_changes(revisions, views, paths, staged, owner_file_entries(revisions, paths, env), prefix + CONFIG_NAME)
     if what and other_project_changes([("", [f[len(prefix):] for f in staged if f.startswith(prefix)])]) and not files:
         what = []
     if not owners and not why:
