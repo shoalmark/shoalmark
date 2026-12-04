@@ -10158,9 +10158,26 @@ def view_label(rev):
     return "what this commit stages" if rev == "" else rev[:7] if re.fullmatch(r"[0-9a-f]{40}", rev) else ref_name(rev)
 
 
+def unread_owner_list(text):
+    """Whether an unreadable configuration declares a possibly nonempty list. This hint only identifies the unknown list."""
+    top_level = True
+    for line in (text or "").splitlines():
+        field = line.strip()
+        header = re.fullmatch(r"\[([A-Za-z0-9_-]+)\]\s*(?:#.*)?", field)
+        if header:
+            if header[1] == "owner_files":
+                return True
+            top_level = False
+        elif top_level:
+            value = re.match(r"owner_files\s*=(.*)", field)
+            if value and not re.fullmatch(r"\s*\[\s*\]\s*(?:#.*)?", value[1]):
+                return True
+    return False
+
+
 def triage_views(revs, env=None, prefix=None, modes=()):
     """{rev: (its `tracker_dir`, its TRIAGE.md from the repository's root, whether that file is there, its two sections, its
-    `[headings]`, "" — or why its configuration cannot be read, its tracker folder and kept paths from the root)} — the folder and the
+    `[headings]`, "" — or why its configuration cannot be read, its tracker folder, kept paths from the root and a flag for an unreadable list)} — the folder and the
     home `tracker_folder`'s, as the tool reads them — each revision read under its OWN `shoalmark.toml`; "" is
     the index, what a commit being made stages (`env` carries the hook's `GIT_INDEX_FILE`). A configuration this tool cannot
     read (`guard_config`), or no file at its path — a submodule, a folder (`path_mode`) — is never read as the defaults: its
@@ -10191,13 +10208,13 @@ def triage_views(revs, env=None, prefix=None, modes=()):
                 raise SystemExit(config_not_file(kind))
             tdir, heads, folder, files = guard_config(configs.get(spec), prefix)
         except SystemExit as e:
-            where[r] = (None, "", None, f"{prefix + CONFIG_NAME} at {view_label(r)} cannot be read here — {e}", "", ())
+            where[r] = (None, "", None, f"{prefix + CONFIG_NAME} at {view_label(r)} cannot be read here — {e}", "", (), unread_owner_list(configs.get(spec)))
             continue
-        where[r] = (tdir, (pathlib.PurePosixPath(folder) / "TRIAGE.md").as_posix(), heads, "", folder, files)
-    texts = cat_blobs(sorted({at(r, home) for r, (_d, home, _h, why, _f, _files) in where.items() if not why}), env, raw=True)
-    read = {r: (tdir, home, False, {k: None for k in GUARDED}, heads, why, folder, files) if why else
-               (tdir, home, texts.get(at(r, home)) is not None, guarded_sections(texts.get(at(r, home)), heads), heads, "", folder, files)
-            for r, (tdir, home, heads, why, folder, files) in where.items()}
+        where[r] = (tdir, (pathlib.PurePosixPath(folder) / "TRIAGE.md").as_posix(), heads, "", folder, files, False)
+    texts = cat_blobs(sorted({at(r, home) for r, (_d, home, _h, why, _f, _files, _unknown) in where.items() if not why}), env, raw=True)
+    read = {r: (tdir, home, False, {k: None for k in GUARDED}, heads, why, folder, files, unknown) if why else
+               (tdir, home, texts.get(at(r, home)) is not None, guarded_sections(texts.get(at(r, home)), heads), heads, "", folder, files, False)
+            for r, (tdir, home, heads, why, folder, files, unknown) in where.items()}
     _VIEWS.update({key(r): v for r, v in read.items() if r != ""})
     return {**kept, **read}
 
@@ -10290,7 +10307,7 @@ def owner_file_changes(revisions, views, paths, files, blobs, config):
     changes = []
     unread = next((views[r][5] for r in revisions if views[r][5]), "")
     if unread:
-        if config in files and (paths or any(views[r][7] for r in revisions) or "owner_files" in unread):
+        if config in files and (paths or any(views[r][7] or views[r][8] for r in revisions)):
             changes.append(("owner_files", "changes", f"`{config}`", f"where `owner_files` cannot be compared — {unread}"))
     elif now[7] not in ([views[r][7] for r in parents] or [()]):
         changes.append(("owner_files", "changes which files", "`owner_files`", "keeps"))
@@ -10866,7 +10883,7 @@ def guard_lines(verdicts, owners):
     return out
 
 
-def triage_pending(subject):
+def triage_pending(subject, *, include_file_change=False):
     """(refusals, notes) — FM-037 at commit time, in the commit-msg hook: what the commit being made does to the two
     sections, read from what it stages (the index git hands the hook, `GIT_INDEX_FILE`) against HEAD — a merge being made
     against each of its parents — and every commit a merge being made brings, walked as `--check` walks them. What the
@@ -10876,9 +10893,9 @@ def triage_pending(subject):
     is is not known, and every such change is refused, whoever makes it (v0.19.1) — as is every change to a file the reading
     depends on (`guard_touched`), and so where a view of the index or a parent cannot be read. A commit being made whose every
     path lies in another project below this one is not judged here (`other_project_changes`): that project's own check judges
-    it. `subject` names the commit in what it says."""
+    it. `subject` names the commit in what it says. The hook also requests whether the commit or its merge changes a kept file or list."""
     if vcs() != "git":
-        return [], []
+        return ([], [], False) if include_file_change else ([], [])
     git = lambda *a: vcs_process("git", *a, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", env=nested_git_env())
     trunk, why = default_trunk(git), []
     owners = owners_now(trunk, why)
@@ -10934,7 +10951,7 @@ def triage_pending(subject):
         else:
             notes.append(f"note: {this} {did_words(what)}, under the Owner's name — "
                          + ("its signature is judged on the commit, by `--check` on the branch" if mode == "signed" else GUARD_AUTHOR_ONLY))
-    return refused, notes
+    return (refused, notes, bool(files or brought_files)) if include_file_change else (refused, notes)
 
 
 def staged_files(parents, env):
@@ -10958,11 +10975,11 @@ def commit_msg_hook(message_file):
         text = pathlib.Path(message_file).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return code
-    refused, notes = triage_pending(message_subject(text) or literal_subject(text))
+    refused, notes, file_change = triage_pending(message_subject(text) or literal_subject(text), include_file_change=True)
     for line in refused + notes:
         print(f"  {line}", file=sys.stderr)
     if notes or not all(unread_refusal(line) for line in refused):          # what the hook proves, where it judged an author
-        if any("`owner_files`" in line for line in notes + refused):
+        if file_change:
             print("  the hook checks the author and committer. Git signs after its hooks run, and `--check` judges the signature", file=sys.stderr)
         else:
             print("  the hook proves the author only: git signs a commit after its hooks have run — `--check` on the branch is the gate, "
@@ -11016,7 +11033,7 @@ def svn_guard():
 
 
 def owner_file_report(trunk, paths, files, unread):
-    if not (paths or files or any("owner_files" in reason for reason in unread)):
+    if not (paths or files or (unread and triage_views([trunk], modes={trunk})[trunk][8])):
         return [], ""
     if unread:
         return unread_lines(files, trunk), "the files kept by `owner_files` are not known here"

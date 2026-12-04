@@ -231,6 +231,23 @@ def cases(r, row):
         r.write(INTENT, "## The intent\n\nOther words.\n")
         sha = edit(OWNER, "owner")
         yield CHECK, 4, (sha, "signed as", "1 commit(s) change the files or their list, each the Owner's own commit")
+    elif row == 25:
+        r.write(INTENT, "## The intent\n\nChanged words.\n")
+        r.git("add", INTENT)
+        message = r.area / "message"
+        message.write_text("Explain `owner_files`\n", encoding="utf-8")
+        yield ("--each-project", "--commit-msg", str(message)), 0, ("under the Owner's name", "the hook proves the author only")
+    elif row in (26, 27):
+        r.git("switch", "-q", "main")
+        bad = ('tracker_dir = "../owner_files"\n' + r.config if row == 26 else
+               'owner_files = ["policy.toml"]\n' + r.config + "unreadable line\n")
+        r.write("shoalmark.toml", bad)
+        r.commit("Unreadable configuration", OWNER, "owner")
+        r.land()
+        r.git("switch", "-q", "work")
+        edit()
+        ending = "none changes them or their signers file\n" if row == 26 else "files kept by `owner_files` are not known here"
+        yield CHECK, 0, (ending,)
     elif row == 23:
         sha = edit()
         yield CHECK, 4, (sha, FILE, "trackers live elsewhere", "1 refused")
@@ -267,11 +284,11 @@ def satisfies(result, code, words):
     return actual == code and all(w.encode() in out + err for w in words)
 
 
-def run_checks(*, results=None, rows=range(1, 25), mutants=True):
+def run_checks(*, results=None, rows=range(1, 28), mutants=True):
     results = [] if results is None else results
     with tempfile.TemporaryDirectory(prefix="owner-files-") as tmp:
         for row in rows:
-            paths = None if row == 8 else [] if row == 22 else ["sub/kept.toml"] if row in (13, 20) else [FILE]
+            paths = None if row in (8, 25, 26, 27) else [] if row == 22 else ["sub/kept.toml"] if row in (13, 20) else [FILE]
             r = Repo(Path(tmp) / str(row), paths, signed=row != 17, elsewhere=row == 23)
             for n, (args, code, words, *people) in enumerate(cases(r, row), 1):
                 who, committer = people or (SEAT, SEAT)
@@ -320,7 +337,7 @@ if __name__ == "__main__":
         sys.stderr.buffer.write(stderr)
         sys.exit(status)
     selected = [int(arg) for arg in sys.argv[1:] if arg.isdecimal()]
-    checks = run_checks(rows=selected or range(1, 25), mutants="--no-mutants" not in sys.argv)
+    checks = run_checks(rows=selected or range(1, 28), mutants="--no-mutants" not in sys.argv)
     for label, ok, detail in checks:
         print(f"{'ok' if ok else 'FAIL'} {label}" + ("" if ok else " " + detail))
     sys.exit(int(not all(ok for _, ok, _ in checks)))
