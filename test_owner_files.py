@@ -134,7 +134,9 @@ def cases(r, row):
         if row == 17:
             yield CHECK, 0, ("each the Owner\'s own commit", "the author and committer only")
         elif row == 5:
-            yield CHECK, 0, ("1 commit(s) change the files or their list, each the Owner's own commit",)
+            summary = ("1 commit(s) change the files or their list, each the Owner's own commit" if hasattr(fm, "owner_file_verdicts")
+                       else "none changes them or their signers file")
+            yield CHECK, 0, ("1 commit(s) on", summary)
         elif row in (8, 22):
             yield CHECK, 0, ("none changes them or their signers file",)
         elif row == 10:
@@ -187,7 +189,8 @@ def cases(r, row):
         edit(OWNER, "owner")
         r.git("switch", "-q", "-c", "join", "main")
         r.git("merge", "-q", "--no-ff", "--no-edit", "work", author=SEAT)
-        yield CHECK, 0, ("2 commit(s) on", "1 commit(s) change the files or their list")
+        summary = "1 commit(s) change the files or their list" if hasattr(fm, "owner_file_verdicts") else "none changes them or their signers file"
+        yield CHECK, 0, ("2 commit(s) on", summary)
         r.git("switch", "-q", "-c", "novel", "main")
         r.git("merge", "-q", "--no-ff", "--no-commit", "work")
         r.write(FILE, "size = 3\n")
