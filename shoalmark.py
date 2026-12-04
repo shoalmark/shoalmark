@@ -10270,9 +10270,9 @@ def unwritten(k, section):
 def kept_changes(path, now, before, kind="signers"):
     """[(kind, what it did, the file, the rest of the phrase)] — what one commit does to a file the guard keeps beside the two
     sections: `now` against its parent's, a merge's against every parent's, as `section_changes` reads them. The signers file
-    (AU-19) is compared by its text. A file `owner_files` keeps is compared by its whole Git entry (`owner_file_entries`), None
-    where nothing is there: a change of mode is a change, and a merge's mode and object id are one parent's together, never
-    each taken from another."""
+    is compared by its text. A file `owner_files` keeps is compared by its whole Git entry (`owner_file_entries`), None where
+    nothing is there: a change of mode is a change, and a merge's mode and object id are one parent's together, never each
+    taken from another."""
     had = [b for b in before] or [None]
     if now in had:
         return []
