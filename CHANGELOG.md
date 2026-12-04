@@ -5,7 +5,7 @@ What a repository takes on when it vendors again. Newest first; `--vendor` print
 ## Unreleased
 
 ### Added
-- A top-level `owner_files` list reserves files and changes to the list for commits authored and committed by the Owner. Where signing is required, the SSH key must verify under an Owner principal in the default branch's in-force repository signers file.
+- A top-level `owner_files` list reserves files and changes to the list for commits authored and committed by the Owner; a change of a file's mode is a change. Where signing is required, the SSH key must verify under an Owner principal in the default branch's in-force repository signers file. `--queue` reads a refused branch as `wait: TRIAGE.md changed unsigned`. Two limits: where the default branch's configuration cannot be read, the complete list is unknown, and the check refuses changes to files named by readable configurations on the walk or its parents; a commit already on the default branch falls outside the walk, so holding a direct push there takes branch protection on the forge.
 
 ## 0.20.3 — 2026-11-26
 
