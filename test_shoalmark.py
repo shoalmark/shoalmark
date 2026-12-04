@@ -20594,6 +20594,8 @@ _module_guard(test_answer_changes, check)
 # a project below the top of its repository, judged as one at the top: its class test, a program of its own so its mutants can run it
 import test_below_top
 _module_guard(test_below_top, check)
+import test_owner_files
+_module_guard(test_owner_files, check)
 # what the Owner's signed import attests of the open trackers it adds: its class test, a program of its own so its mutants patch the module it imports
 import test_import_attests
 _module_guard(test_import_attests, check)

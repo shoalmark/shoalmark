@@ -149,6 +149,18 @@ def read_config(text):
     if isinstance(out.get("tracker_dir"), str) and (out["tracker_dir"].startswith("/") or any(p[1:2] == ":" for p in out["tracker_dir"].split("/"))):     # a root, or a drive in any part: never a folder of the repository
         raise SystemExit(f"{CONFIG_NAME}: `tracker_dir = {json.dumps(out['tracker_dir'])}` is read as absolute or drive-qualified on some system — "
                          "`tracker_dir` is a folder written relative to the repository, with /")
+    if "owner_files" in out:
+        paths = out["owner_files"]
+        if not isinstance(paths, list):
+            raise SystemExit(f"{CONFIG_NAME}: `owner_files` must be a list of quoted file paths")
+        seen = set()
+        for path in paths:
+            if any(part in ("", ".", "..") or pathlib.PureWindowsPath(part).drive for part in path.split("/")) or "\\" in path or "\0" in path:
+                raise SystemExit(f"{CONFIG_NAME}: `owner_files` entry {path!r} must be a relative file path with /, "
+                                 "without empty, dot, parent or drive-qualified parts, backslashes or NUL")
+            if fs_fold(path) in seen:
+                raise SystemExit(f"{CONFIG_NAME}: `owner_files` repeats {path!r} under case or Unicode folding")
+            seen.add(fs_fold(path))
     return out
 
 
@@ -3410,14 +3422,23 @@ def triage_reading(head, base):
     `--check` reads them — never a stacked pull request's base, which a seat's branch can be. No git call of its own beyond
     the walk's: `--queue` asks this for every pull request."""
     git = lambda *a: vcs_process("git", *a, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", env=nested_git_env())
-    trunk, why = default_trunk(git) or base, []
+    default = default_trunk(git)
+    trunk, why = default or base, []
     owners = owners_now(trunk, why)
-    if not owners and not why:
+    keys, paths = guard_paths(trunk)
+    if not default:
+        paths.clear()
+    changed = guard_walk(head, "^" + base, keys=keys, owner_files=paths, unread=bool(why))[1]
+    sections, files = split_guard_changes(changed)
+    if not owners and not why and not files:
         return None
-    changed = guard_walk(head, "^" + base, keys=signers_paths(trunk), unread=not owners)[1]
-    if not owners:
+    if why:
         return (f"wait: TRIAGE.md change not judged — {ref_name(trunk)}'s configuration cannot be read here", changed[0][0][:7]) if changed else None
-    verdicts = guard_verdicts(changed, owners)
+    verdicts = guard_verdicts(sections, owners) if owners else []
+    if files:
+        verdicts += owner_file_verdicts(files, owners_now(default, owner_only=True))
+        order = {row[0]: n for n, row in enumerate(changed)}
+        verdicts.sort(key=lambda row: order[row[0]])
     refused = [v for v in verdicts if v[4] == "refused"]
     unread = next((w[3][len("where "):].split(" — ", 1)[0] for w in (refused[0][3] if refused else []) if w[0] == "unread"), "")
     if unread:
@@ -7069,10 +7090,10 @@ def unattributed(t, needle, how, named=True):
             f'as whoever runs the gate. Write it again, in a commit of its own')
 
 
-def pending_author():
+def pending_author(ident="GIT_AUTHOR_IDENT"):
     """The author git WOULD write for the commit being made right now — `user.email`, unless the environment imposes
     another (`GIT_AUTHOR_EMAIL`). In the pre-commit run the line is not committed yet, and this is who is committing it."""
-    out = vcs_process("git", "var", "GIT_AUTHOR_IDENT", cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", env=nested_git_env())
+    out = vcs_process("git", "var", ident, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", env=nested_git_env())
     name, _, rest = out.stdout.partition(" <")
     return (name.strip(), rest.partition(">")[0].strip()) if out.returncode == 0 else ("", "")
 
@@ -10117,7 +10138,7 @@ def config_not_file(kind):
 
 
 def guard_config(text, prefix=""):
-    """(`tracker_dir`, `[headings]`, the tracker folder below `prefix`) as `configure` reads them from one revision's
+    """(`tracker_dir`, `[headings]`, the tracker folder and the files kept below `prefix`) as `configure` reads them from one revision's
     configuration — `text` None: there is none, the defaults. The folder is `tracker_folder`'s, the one `configure` binds:
     the guard computes no path of its own. Where this tool cannot read it as `configure` would — `read_config` refuses it,
     `tracker_dir` is no folder of the repository, `[headings]` is not the table `configure` takes — SystemExit with the
@@ -10128,7 +10149,8 @@ def guard_config(text, prefix=""):
         raise SystemExit(f"{CONFIG_NAME}: `tracker_dir` is a folder inside the repository, its path in quotes — got {tdir!r}")
     if not isinstance(heads, dict) or set(heads) - set(DEFAULTS["headings"]) or not all(isinstance(v, str) and v.strip() for v in heads.values()):
         raise SystemExit(f"{CONFIG_NAME}: `[headings]` names {', '.join(DEFAULTS['headings'])} — each a section name, none empty")
-    return tdir, {**DEFAULTS["headings"], **heads}, tracker_folder(cfg, prefix).as_posix()
+    return (tdir, {**DEFAULTS["headings"], **heads}, tracker_folder(cfg, prefix).as_posix(),
+            tuple(prefix + path for path in cfg.get("owner_files", ())))
 
 
 def view_label(rev):
@@ -10138,7 +10160,7 @@ def view_label(rev):
 
 def triage_views(revs, env=None, prefix=None, modes=()):
     """{rev: (its `tracker_dir`, its TRIAGE.md from the repository's root, whether that file is there, its two sections, its
-    `[headings]`, "" — or why its configuration cannot be read, its tracker folder from the root)} — the folder and the
+    `[headings]`, "" — or why its configuration cannot be read, its tracker folder and kept paths from the root)} — the folder and the
     home `tracker_folder`'s, as the tool reads them — each revision read under its OWN `shoalmark.toml`; "" is
     the index, what a commit being made stages (`env` carries the hook's `GIT_INDEX_FILE`). A configuration this tool cannot
     read (`guard_config`), or no file at its path — a submodule, a folder (`path_mode`) — is never read as the defaults: its
@@ -10167,15 +10189,15 @@ def triage_views(revs, env=None, prefix=None, modes=()):
                 kind = "120000"
             if kind != "blob":
                 raise SystemExit(config_not_file(kind))
-            tdir, heads, folder = guard_config(configs.get(spec), prefix)
+            tdir, heads, folder, files = guard_config(configs.get(spec), prefix)
         except SystemExit as e:
-            where[r] = (None, "", None, f"{prefix + CONFIG_NAME} at {view_label(r)} cannot be read here — {e}", "")
+            where[r] = (None, "", None, f"{prefix + CONFIG_NAME} at {view_label(r)} cannot be read here — {e}", "", ())
             continue
-        where[r] = (tdir, (pathlib.PurePosixPath(folder) / "TRIAGE.md").as_posix(), heads, "", folder)
-    texts = cat_blobs(sorted({at(r, home) for r, (_d, home, _h, why, _f) in where.items() if not why}), env, raw=True)
-    read = {r: (tdir, home, False, {k: None for k in GUARDED}, heads, why, folder) if why else
-               (tdir, home, texts.get(at(r, home)) is not None, guarded_sections(texts.get(at(r, home)), heads), heads, "", folder)
-            for r, (tdir, home, heads, why, folder) in where.items()}
+        where[r] = (tdir, (pathlib.PurePosixPath(folder) / "TRIAGE.md").as_posix(), heads, "", folder, files)
+    texts = cat_blobs(sorted({at(r, home) for r, (_d, home, _h, why, _f, _files) in where.items() if not why}), env, raw=True)
+    read = {r: (tdir, home, False, {k: None for k in GUARDED}, heads, why, folder, files) if why else
+               (tdir, home, texts.get(at(r, home)) is not None, guarded_sections(texts.get(at(r, home)), heads), heads, "", folder, files)
+            for r, (tdir, home, heads, why, folder, files) in where.items()}
     _VIEWS.update({key(r): v for r, v in read.items() if r != ""})
     return {**kept, **read}
 
@@ -10191,7 +10213,7 @@ def section_changes(now, before, touched=()):
     why = next((v[5] for v in (now, *before) if v[5]), "")
     if why:
         return [("unread", "changes", f"`{p}`", f"where {why}") for p in (touched or ["TRIAGE.md"])]
-    tdir, home, there, secs, heads, _why, _f = now
+    tdir, home, there, secs, heads, _why, _f = now[:7]
     out = []
     for k in GUARDED:
         had = [b[3][k] for b in before] or [None]
@@ -10199,7 +10221,7 @@ def section_changes(now, before, touched=()):
             continue
         if all(h is None for h in had) and unwritten(k, secs[k]):
             continue
-        b_dir, b_home, b_there, b_secs, _h, _w, _f = before[0] if before else (tdir, home, False, {g: None for g in GUARDED}, heads, "", "")
+        b_dir, b_home, b_there, b_secs, _h, _w, _f = before[0][:7] if before else (tdir, home, False, {g: None for g in GUARDED}, heads, "", "")
         name = f"`{(b_secs[k] or secs[k] or '## ' + heads[k]).split(chr(10), 1)[0].rstrip()}`"
         if len(before) > 1:
             out.append((k, "brings a text under", name, f"in {home} that no parent had"))
@@ -10228,17 +10250,18 @@ def unwritten(k, section):
     return all(" ".join(line.split()) in words for line in body.splitlines() if line.strip())
 
 
-def kept_changes(path, now, before):
+def kept_changes(path, now, before, kind="signers"):
     """[("signers", what it did, the file, "")] — what one commit does to a file the guard keeps beside the two sections, the
     signers file (AU-19): its text against its parent's, a merge's against every parent's, as `section_changes` reads them."""
     had = [b for b in before] or [None]
     if now in had:
         return []
     name = f"`{path}`"
+    file = "the signers file" if kind == "signers" else "the file kept by `owner_files`"
     if len(before) > 1:
-        return [("signers", "brings a text into the signers file", name, "that no parent had")]
-    return [("signers", "writes the signers file" if had[0] is None else "deletes or moves the signers file" if now is None
-             else "changes the signers file", name, "")]
+        return [(kind, "brings a text into " + file, name, "that no parent had")]
+    verb = "writes" if had[0] is None else "deletes or moves" if now is None else "changes"
+    return [(kind, f"{verb} {file}", name, "")]
 
 
 def signers_paths(trunk):
@@ -10252,6 +10275,43 @@ def signers_paths(trunk):
     if view and not view[5]:
         out.append((pathlib.PurePosixPath(view[6]) / "allowed_signers").as_posix())
     return list(dict.fromkeys(x for x in out if x))
+
+
+def guard_paths(trunk):
+    """The two independent classes of kept files, both named from the Git root."""
+    view = triage_views([trunk], modes={trunk})[trunk] if trunk else None
+    return signers_paths(trunk), set(view[7]) if view else set()
+
+
+def owner_file_changes(revisions, views, paths, files, blobs, config):
+    """Changes to the list, its files and their folded spellings. Blob IDs compare arbitrary bytes."""
+    rev, *parents = revisions
+    now = views[rev]
+    changes = []
+    unread = next((views[r][5] for r in revisions if views[r][5]), "")
+    if unread:
+        if config in files and (paths or any(views[r][7] for r in revisions) or "owner_files" in unread):
+            changes.append(("owner_files", "changes", f"`{config}`", f"where `owner_files` cannot be compared — {unread}"))
+    elif now[7] not in ([views[r][7] for r in parents] or [()]):
+        changes.append(("owner_files", "changes which files", "`owner_files`", "keeps"))
+    for path in sorted(paths):
+        changes += kept_changes(path, blobs.get(f"{rev}:{path}"), [blobs.get(f"{p}:{path}") for p in parents], "owner_files")
+    for _, verb, name, tail in variant_changes(files, sorted(paths)):
+        changes.append(("owner_files", verb, name, tail + ", kept by `owner_files`"))
+    return changes
+
+
+def owner_file_blobs(revisions, paths, env=None):
+    """Object names are sufficient to compare files of any size and encoding."""
+    specs = [f"{r}:{p}" for r in revisions for p in sorted(paths)]
+    if not specs:
+        return {}
+    result = vcs_process("git", "cat-file", "--batch-check=%(objectname)", input="\n".join(specs) + "\n",
+                         cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env or nested_git_env())
+    lines = result.stdout.splitlines()
+    if result.returncode or len(lines) != len(specs):
+        raise SystemExit("cannot compare files kept by `owner_files`: git could not list their objects")
+    return {s: None if line == s + " missing" else line for s, line in zip(specs, lines)}
 
 
 def did_words(what):
@@ -10319,7 +10379,7 @@ def guard_changes(now, before, kept, files, prefix, keys=(), unread=False, tree=
     return own or ([("unread", "changes", f"`{p}`", "") for p in touched] if unread else [])
 
 
-def guard_walk(*revs, keys=(), unread=False):
+def guard_walk(*revs, keys=(), unread=False, owner_files=None):
     """FM-037's walk of `git log <revs>` — merges INCLUDED, each read against every parent: (how many commits it read,
     [(commit, subject, TRIAGE.md's path at it, what `guard_changes` says of it)] for each that changes one of the two
     sections, or one of the files `keys` names (`signers_paths`) — or, where a view cannot be read, or the default branch's
@@ -10338,14 +10398,20 @@ def guard_walk(*revs, keys=(), unread=False):
     revs_ = sorted({c for c, _p, _s, _f in commits} | {p for _c, ps, _s, _f in commits for p in ps})
     views = triage_views(revs_, prefix=prefix, modes={c for c, _p, _s, files in commits if prefix + CONFIG_NAME in files}) if commits else {}
     kept = cat_blobs([f"{r}:{k}" for r in revs_ for k in keys], raw=True) if commits else {}
+    paths_kept = owner_files if owner_files is not None else set()
+    if unread:
+        paths_kept.update(path for view in views.values() for path in view[7])
+    blobs = owner_file_blobs(revs_, paths_kept)
     changed = [(c, subject, next((views[r][1] for r in (c, *ps) if views[r][1]), "TRIAGE.md"),
                 guard_changes(views[c], [views[p] for p in ps], [w for k in keys for w in kept_changes(k, kept.get(f"{c}:{k}"), [kept.get(f"{p}:{k}") for p in ps])],
-                              files, prefix, keys, unread, lambda c=c: tree_paths(c)))
+                              files, prefix, keys, unread, lambda c=c: tree_paths(c))
+                + owner_file_changes((c, *ps), views, paths_kept, files, blobs, prefix + CONFIG_NAME))
                for c, ps, subject, files in commits]
     rows, paths = [row for row in changed if row[3]], {c: files for c, _ps, _s, files in commits}
     # another project's commit is its own check's (`other_project_changes`): its paths, named from the top, taken from the project root.
     # A signers file inside that project is one of them: a commit that changes it alone is judged by that project's guard, by the same rule
     theirs = other_project_changes([(row[0], [f[len(prefix):] for f in paths[row[0]] if f.startswith(prefix)]) for row in rows])
+    theirs = {n for n in theirs if not any(w[0] == "owner_files" for w in rows[n][3])}
     return len(commits), [row for n, row in enumerate(rows) if n not in theirs]
 
 
@@ -10702,6 +10768,55 @@ def guard_verdicts(changed, owners):
     return verdicts
 
 
+def split_guard_changes(changed):
+    """Keep both readings of a commit that changes both classes of file."""
+    sections, files = [], []
+    for c, subject, home, what in changed:
+        for rows, selected in ((sections, False), (files, True)):
+            part = [w for w in what if (w[0] == "owner_files") == selected]
+            if part:
+                rows.append((c, subject, home, part))
+    return sections, files
+
+
+OWNER_FILE_IDENTITIES = "the author and committer only — mark `owner` signed to prove the key"
+
+
+def owner_file_identity(author, committer, owners):
+    """The stronger of the two identity requirements, or the first missing identity."""
+    modes = []
+    for role, pair in (("author", author), ("committer", committer)):
+        matches = [mode for who, mode in owners.items() if owner_author(*pair, [who])]
+        if not matches:
+            label = identity_label(pair[1] or pair[0]) or "nobody git can name"
+            return "refused", f"its {role} `{label}` is not an identity of the Owner"
+        modes.extend(matches)
+    return ("signed" if "signed" in modes else "author"), ""
+
+
+def owner_file_verdicts(changed, owners):
+    """Prove both commit identities and, when required, an Owner principal in the in-force repository file."""
+    verdicts = []
+    for c, subject, home, what in changed:
+        fields = (git_out("show", "-s", "--no-show-signature", "--format=%an%x00%ae%x00%cn%x00%ce", c) or "").rstrip("\n").split("\0")
+        fields = fields if len(fields) == 4 else [""] * 4
+        verdict, why = owner_file_identity(fields[:2], fields[2:], owners)
+        if verdict == "signed":
+            kind = signature_kind(c)
+            if not kind:
+                verdict, why = "refused", "the Owner's identities, unsigned"
+            elif kind != "ssh":
+                verdict, why = "refused", SIGN_WITH_SSH
+            else:
+                at, closed = filed_tip()
+                if closed or not at or not trusted_signers()["rel"]:
+                    verdict, why = "refused", "the in-force signers file must be held on the default branch"
+                elif not any(verified_as(c, who, at) for who in owners):
+                    verdict, why = "refused", "the in-force signers file does not verify its SSH signature under an identity of the Owner"
+        verdicts.append((c, subject, home, what, verdict, why))
+    return verdicts
+
+
 def guard_proof(owners):
     """What a refusal can say it proved: the Owner's signed commit — or, where a seat that is theirs asks for no signature, the
     author only, and how to prove the key (clause 5)."""
@@ -10714,16 +10829,19 @@ def guard_why(what):
     return "; ".join(w for w, on in ((GUARD_WHY, bool(keys & {*GUARDED, "unread", "variant"})), (GUARD_WHY_KEYS, "signers" in keys)) if on)
 
 
-def unread_why(trunk):
+def unread_why(trunk, *, owner_files=False):
     """Why a change to the Owner's two sections or their signers file is refused where this tool refuses `trunk`'s configuration,
     and the way through — last, so a refusal of this kind is told by its end (`unread_refusal`)."""
+    if owner_files:
+        return (f"{ref_name(trunk)}'s configuration cannot be read here, so the complete `owner_files` list and its Owner are unknown. "
+                f"The way through: {GUARD_UNREAD_WAY}")
     return f"{ref_name(trunk)}'s {GUARD_UNREAD}. The way through: {GUARD_UNREAD_WAY}"
 
 
 def unread_lines(changed, trunk):
     """FM-037 where this tool refuses `trunk`'s configuration: each commit of `guard_walk` that changes the two sections or their
     signers file, refused in one line — whoever made it, signed or not."""
-    return [f'refused: commit {c[:7]} "{first_words(subject, 60)}" {did_words(what)} — {unread_why(trunk)}' for c, subject, _home, what in changed]
+    return [f'refused: commit {c[:7]} "{first_words(subject, 60)}" {did_words(what)} — {unread_why(trunk, owner_files=all(w[0] == "owner_files" for w in what))}' for c, subject, _home, what in changed]
 
 
 def unread_refusal(line):
@@ -10740,6 +10858,8 @@ def guard_lines(verdicts, owners):
         did = did_words(what)
         if verdict == "checkout":
             out.append(f'{home}: commit `{c[:10]}` "{first_words(subject, 60)}" {did} — it is signed, but {CHECKOUT_MARKS[0]}: {why} — see {SIGNING_PAGE}')
+        elif verdict == "refused" and what[0][0] == "owner_files":
+            out.append(f'refused: commit {c[:7]} "{first_words(subject, 60)}" {did} — {why}. The way through: {GUARD_WAY}')
         elif verdict == "refused":
             out.append(f'refused: commit {c[:7]} "{first_words(subject, 60)}" {did} — {why}: {guard_proof(owners)} — {guard_why(what)}. '
                        f'The way through: {GUARD_WAY}')
@@ -10762,26 +10882,46 @@ def triage_pending(subject):
     git = lambda *a: vcs_process("git", *a, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", env=nested_git_env())
     trunk, why = default_trunk(git), []
     owners = owners_now(trunk, why)
-    if not owners and not why:
-        return [], []
+    keys, paths = guard_paths(trunk)
     heads = merge_heads()
     parents = (["HEAD"] if git("rev-parse", "--verify", "-q", "HEAD").returncode == 0 else []) + heads
     env = dict(nested_git_env(), **({"GIT_INDEX_FILE": os.environ["GIT_INDEX_FILE"]} if os.environ.get("GIT_INDEX_FILE") else {}))
     prefix = (git_out("rev-parse", "--show-prefix") or "").strip()
     staged = staged_files(parents, env)
     views = triage_views(["", *parents], env, prefix, {""} if prefix + CONFIG_NAME in staged else ())     # "" — the index: what this commit carries
-    keys = signers_paths(trunk)
+    if why or not trunk:
+        paths.update(path for view in views.values() for path in view[7])
     kept = cat_blobs([f"{r}:{k}" for r in ["", *parents] for k in keys], env, raw=True)
     what = guard_changes(views[""], [views[p] for p in parents],
                          [w for k in keys for w in kept_changes(k, kept.get(f":{k}"), [kept.get(f"{p}:{k}") for p in parents])],
-                         staged, prefix, keys, not owners, lambda: tree_paths("", env))
-    # another project's commit being made is its own check's (`other_project_changes`): its staged paths, named from the top, taken from the project root.
-    # A signers file inside that project is one of them: that project's commit-time guard judges a change to it, by the same rule
-    if what and other_project_changes([("", [f[len(prefix):] for f in staged if f.startswith(prefix)])]):
+                         staged, prefix, keys, bool(why), lambda: tree_paths("", env))
+    brought = guard_walk(*heads, "--not", *parents[:1], *([trunk] if trunk else []), keys=keys, owner_files=paths, unread=bool(why))[1] if heads else []
+    revisions = ["", *parents]
+    files = owner_file_changes(revisions, views, paths, staged, owner_file_blobs(revisions, paths, env), prefix + CONFIG_NAME)
+    if what and other_project_changes([("", [f[len(prefix):] for f in staged if f.startswith(prefix)])]) and not files:
         what = []
-    brought = guard_walk(*heads, "--not", *parents[:1], *([trunk] if trunk else []), keys=keys, unread=not owners)[1] if heads else []
-    refused = guard_lines(guard_verdicts(brought, owners), owners) if owners else unread_lines(brought, trunk)
+    if not owners and not why:
+        what = []
+    sections, brought_files = split_guard_changes(brought)
+    file_owners = owners_now(trunk, owner_only=True) if files or brought_files else {}
+    if why:
+        refused = unread_lines(brought, trunk)
+    else:
+        refused = guard_lines(guard_verdicts(sections, owners), owners) if owners else []
+        refused += guard_lines(owner_file_verdicts(brought_files, file_owners), file_owners)
     notes = []
+    if files:
+        this = f'this commit "{first_words(subject, 60)}"' if subject else "this commit"
+        did = did_words(files)
+        if why:
+            refused.append(f"refused: {this} {did} — {unread_why(trunk, owner_files=True)}")
+        else:
+            mode, reason = owner_file_identity(pending_author(), pending_author("GIT_COMMITTER_IDENT"), file_owners)
+            if mode == "refused":
+                refused.append(f"refused: {this} {did} — {reason}. The way through: {GUARD_WAY}")
+            else:
+                proof = "its signature is judged on the commit, by `--check` on the branch" if mode == "signed" else OWNER_FILE_IDENTITIES
+                notes.append(f"note: {this} {did}, under the Owner's author and committer identities — {proof}")
     if what:
         name, email = pending_author()
         mode = next((m for who, m in owners.items() if who in (email, name)), None)
@@ -10822,7 +10962,10 @@ def commit_msg_hook(message_file):
     for line in refused + notes:
         print(f"  {line}", file=sys.stderr)
     if notes or not all(unread_refusal(line) for line in refused):          # what the hook proves, where it judged an author
-        print("  the hook proves the author only: git signs a commit after its hooks have run — `--check` on the branch is the gate, "
+        if any("`owner_files`" in line for line in notes + refused):
+            print("  the hook checks the author and committer. Git signs after its hooks run, and `--check` judges the signature", file=sys.stderr)
+        else:
+            print("  the hook proves the author only: git signs a commit after its hooks have run — `--check` on the branch is the gate, "
               "and it judges the signature", file=sys.stderr)
         print(f"  the limit: {GUARD_LIMIT}", file=sys.stderr)
     return EXIT_LINT if refused else code
@@ -10872,7 +11015,22 @@ def svn_guard():
     return [f"refused: protected Subversion acceptance — {why}; no protected change is passed unread"], report
 
 
-def triage_guard():
+def owner_file_report(trunk, paths, files, unread):
+    if not (paths or files or any("owner_files" in reason for reason in unread)):
+        return [], ""
+    if unread:
+        return unread_lines(files, trunk), "the files kept by `owner_files` are not known here"
+    owners = owners_now(trunk, owner_only=True)
+    refused = guard_lines(owner_file_verdicts(files, owners), owners)
+    summary = f"`owner_files` keeps {len(paths)} file(s), {len(files)} commit(s) change the files or their list"
+    if files:
+        summary += f", {len(refused)} refused" if refused else ", each the Owner's own commit"
+    if any(mode != "signed" for mode in owners.values()):
+        summary += f" ({OWNER_FILE_IDENTITIES})"
+    return refused, summary
+
+
+def triage_guard(files_only=False):
     """(refusals, the one line `--check` says) — FM-037 over the branch's own commits, `HEAD` less `origin`'s default branch,
     merges walked and judged by the text they bring — where this tool refuses the default branch's configuration, each commit
     that changes them, their signers file, a TRIAGE.md or the configuration file refused, signed or not (the Owner's ruling of
@@ -10881,7 +11039,7 @@ def triage_guard():
     global _GUARD
     if COMMITTING:
         return [], ""
-    if _GUARD is not None:
+    if _GUARD is not None and not files_only:
         return _GUARD
     if vcs() != "git":
         _GUARD = ([], GUARD_SVN if vcs() == "svn" else "the Owner's two sections: this is no git repository — nothing is judged")
@@ -10889,28 +11047,35 @@ def triage_guard():
     git = lambda *a: vcs_process("git", *a, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", env=nested_git_env())
     trunk, branch = default_trunk(git), built_on()
     if not trunk:
+        if files_only:
+            return [], ""
         _GUARD = ([], "the Owner's two sections: " + ("the default branch cannot be told — nothing is judged until it can" if _TRUNK_UNTOLD
                                                       else "no `origin` default branch to measure from — nothing is judged"))
         return _GUARD
     why = []
     owners = owners_now(trunk, why)
-    if not owners and why:                                   # refused here: every change to the two sections, their signers file, a TRIAGE.md or the configuration
-        n, changed = guard_walk("HEAD", "^" + trunk, keys=signers_paths(trunk), unread=True)
-        refused = unread_lines(changed, trunk) + tip_variants(trunk)
+    keys, paths = guard_paths(trunk)
+    n, changed = guard_walk("HEAD", "^" + trunk, keys=keys, owner_files=paths, unread=bool(why))
+    sections, files = split_guard_changes(changed)
+    file_refused, file_summary = owner_file_report(trunk, paths, files, why)
+    if files_only:
+        return file_refused, file_summary
+    if why:
+        refused = unread_lines(sections, trunk) + tip_variants(trunk)
         _GUARD = (refused, f"the Owner's two sections: guarded — {ref_name(trunk)}'s configuration cannot be read here, so every change to them or their signers file is refused: {why[0]} — "
                            f"{n} commit(s) on {f'`{branch}`' if branch else 'a detached HEAD'} since {ref_name(trunk)}, "
-                           + (f"{len(changed)} change them or their signers file, {len(refused)} refused" if changed or refused else "none changes them or their signers file"))
-        return _GUARD
-    if not owners:
+                           + (f"{len(sections)} change them or their signers file, {len(refused)} refused" if sections or refused else "none changes them or their signers file"))
+    elif not owners:
         _GUARD = ([], f"the Owner's two sections: not guarded — {ref_name(trunk)}'s configuration names no Owner: name them (`owner = \"<email> signed\"`, before any table)")
-        return _GUARD
-    n, changed = guard_walk("HEAD", "^" + trunk, keys=signers_paths(trunk))
-    verdicts = guard_verdicts(changed, owners)
-    refused = guard_lines(verdicts, owners) + tip_variants(trunk)
-    proof = "" if all(m == "signed" for m in owners.values()) else f" ({GUARD_AUTHOR_ONLY})"
-    _GUARD = (refused, f"the Owner's two sections: guarded{proof} — {n} commit(s) on {f'`{branch}`' if branch else 'a detached HEAD'} since {ref_name(trunk)}, "
-                       + (f"{len(changed)} change them or their signers file, {len(refused)} refused" if refused
-                          else f"{len(changed)} change them or their signers file, each their own commit" if changed else "none changes them or their signers file"))
+    else:
+        verdicts = guard_verdicts(sections, owners)
+        refused = guard_lines(verdicts, owners) + tip_variants(trunk)
+        proof = "" if all(m == "signed" for m in owners.values()) else f" ({GUARD_AUTHOR_ONLY})"
+        _GUARD = (refused, f"the Owner's two sections: guarded{proof} — {n} commit(s) on {f'`{branch}`' if branch else 'a detached HEAD'} since {ref_name(trunk)}, "
+                           + (f"{len(sections)} change them or their signers file, {len(refused)} refused" if refused
+                              else f"{len(sections)} change them or their signers file, each their own commit" if sections else "none changes them or their signers file"))
+    if file_summary:
+        _GUARD = _GUARD[0] + file_refused, _GUARD[1] + ". " + file_summary
     return _GUARD
 
 
@@ -13525,6 +13690,24 @@ def staged_projects(top, paths):
         parts = path.split("/")
         at = next((n for n in range(len(parts) - 1, 0, -1) if "/".join(parts[:n]) in projects), 0)
         homes.setdefault(top.joinpath(*parts[:at]), []).append("/".join(parts[at:]))
+    if projects:
+        trunk = trunk_ref()
+        if trunk and trunk.startswith("refs/remotes/"):
+            for folder in ("", *sorted(projects)):
+                root = top / folder
+                if root in homes or not any(root in home.parents for home in homes):
+                    continue
+                prefix = folder + "/" if folder else ""
+                view = triage_views([trunk], prefix=prefix, modes={trunk})[trunk]
+                watched = set(view[7])
+                if view[5]:
+                    parents = ["", "HEAD", *merge_heads()]
+                    views = triage_views(parents, index_env(), prefix, modes=set(parents))
+                    watched.update(path for v in views.values() for path in v[7])
+                folded = {fs_fold(path) for path in watched}
+                matching = [path[len(prefix):] for path in paths if fs_fold(path) in folded]
+                if matching:
+                    homes[root] = matching
     return dict(sorted(homes.items(), key=lambda home: (home[0] != top, home[0].as_posix())))
 
 
@@ -14175,6 +14358,13 @@ def elsewhere_run(args):
     operation = cli_operation(args)
     if operation not in ("check", "init", "new", "write") or not trackers_elsewhere():
         return None
+    if operation == "check" and vcs() == "git":
+        refused, summary = triage_guard(files_only=True)
+        if summary:
+            print(f"this repository's trackers live elsewhere — {trackers_elsewhere()}. {summary}")
+            for line in refused:
+                print(line, file=sys.stderr)
+            return EXIT_LINT if refused else EXIT_OK
     if operation == "check" or args.print_written:
         print(f"this repository's trackers live elsewhere — {trackers_elsewhere()} (`[trackers] elsewhere` in {CONFIG_NAME}): nothing here is "
               "judged, and the build gate, `judged_before_build`, is off", file=sys.stderr if args.print_written else sys.stdout)

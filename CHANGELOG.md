@@ -2,6 +2,11 @@
 
 What a repository takes on when it vendors again. Newest first; `--vendor` prints the sections that are new to it.
 
+## Unreleased
+
+### Added
+- A top-level `owner_files` list reserves files and changes to the list for commits authored and committed by the Owner. Where signing is required, the SSH key must verify under an Owner principal in the default branch's in-force repository signers file.
+
 ## 0.20.3 — 2026-11-26
 
 ### Changed
