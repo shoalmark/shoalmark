@@ -11085,10 +11085,18 @@ def owner_file_report(trunk, paths, files, unread):
     if unread:
         return unread_lines(files, trunk), "the files kept by `owner_files` are not known here"
     owners = owners_now(trunk, owner_only=True)
-    refused = guard_lines(owner_file_verdicts(files, owners), owners)
+    verdicts = owner_file_verdicts(files, owners)
+    refused = guard_lines(verdicts, owners)
     summary = f"`owner_files` keeps {len(paths)} file(s), {len(files)} commit(s) change the files or their list"
     if files:
         summary += f", {len(refused)} refused" if refused else ", each the Owner's own commit"
+        for _commit, _subject, _home, changes, verdict, _why in verdicts:
+            if verdict == "refused":
+                continue
+            for _kind, _verb, path, tail in changes:
+                if tail.startswith("where its Git entry cannot be compared"):
+                    revision = tail.partition(" at ")[2]
+                    summary += f"; not read: the Git entry of {path} at {revision}"
     if any(mode != "signed" for mode in owners.values()):
         summary += f" ({OWNER_FILE_IDENTITIES})"
     return refused, summary

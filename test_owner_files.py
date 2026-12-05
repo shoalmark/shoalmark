@@ -325,6 +325,13 @@ def cases(r, row):
         assert not r.git("diff-index", "--cached", "--name-only", "HEAD")
         yield (("--each-project", "--commit-msg", str(message)), 4,
                ("refused: this commit", FILE, MODE_WORDS, "from `100644` to `100755`", "its author"), SEAT, SEAT, index)
+        r.git("read-tree", "HEAD")
+        (r.root / FILE).chmod(0o644)
+        r.git("update-index", "--chmod=+x", FILE)
+        oid = r.git("rev-parse", "HEAD:" + FILE)
+        assert r.git("diff-index", "--cached", "--raw", "HEAD") == f":100644 100755 {oid} {oid} M\t{FILE}"
+        yield (("--each-project", "--commit-msg", str(message)), 4,
+               ("refused: this commit", FILE, MODE_WORDS, "from `100644` to `100755`", "its author"), SEAT, SEAT)
     elif row in (31, 34):
         sha = r.regraded("100755")
         head = follow()
@@ -346,6 +353,30 @@ def cases(r, row):
         counted = ("1 commit(s) change the files or their list, each the Owner's own commit" if hasattr(fm, "owner_file_entries")
                    else "0 commit(s) change the files or their list")
         yield CHECK, 0, ("1 commit(s) on", counted)
+    elif row == 35:
+        def mktree(lines):
+            return subprocess.run(["git", "mktree"], cwd=r.root, env=environment(SEAT, SEAT),
+                                  input="\n".join(lines) + "\n", text=True, capture_output=True, check=True).stdout.strip()
+
+        folder, name = FILE.split("/")
+        entry = r.git("ls-tree", f"HEAD:{folder}", "--", name)
+        org = mktree([*r.git("ls-tree", f"HEAD:{folder}").splitlines(), entry])
+        tree = mktree([f"040000 tree {org}\t{folder}" if line.endswith("\t" + folder) else line
+                       for line in r.git("ls-tree", "HEAD").splitlines()])
+        for who in (SEAT, OWNER):
+            signing, flags = [], []
+            if who == OWNER:
+                r.git("switch", "-q", "-c", "owned", "main")
+                signing, flags = ["-c", f"user.signingkey={r.area / 'owner'}"], ["-S"]
+            commit = r.git(*signing, "commit-tree", tree, "-p", "HEAD", *flags, "-m", "Repeat the kept entry", author=who)
+            r.git("update-ref", "HEAD", commit)
+            listed = entry.split("\t")[0] + "\t" + FILE
+            assert r.git("ls-tree", "HEAD", "--", FILE).splitlines() == [listed, listed]
+            if who == SEAT:
+                yield CHECK, 4, (commit[:7], FILE, "where its Git entry cannot be compared", "its author")
+            else:
+                yield CHECK, 0, ("1 commit(s) change the files or their list, each the Owner's own commit"
+                                 f"; not read: the Git entry of `{FILE}` at {commit[:7]}",)
 
 
 @contextlib.contextmanager
@@ -391,7 +422,7 @@ def satisfies(result, code, words):
     return actual == code and all(w(out + err) if callable(w) else w.encode() in out + err for w in words)
 
 
-def run_checks(*, results=None, rows=range(1, 35), mutants=True):
+def run_checks(*, results=None, rows=range(1, 36), mutants=True):
     results = [] if results is None else results
     with tempfile.TemporaryDirectory(prefix="owner-files-") as tmp:
         for row in rows:
@@ -446,6 +477,9 @@ MUTANTS = (
      '{k: v and ("", v[1]) for k, v in owner_file_entries(revisions, paths, env).items()}', (30,)),
     ("triage_pending", 'env = dict(nested_git_env(), **({"GIT_INDEX_FILE": os.environ["GIT_INDEX_FILE"]} if os.environ.get("GIT_INDEX_FILE") else {}))',
      "env = nested_git_env()", ((30, 2),)),
+    ("owner_file_entries", "mode, oid = fields[0], fields[2] if rev else fields[1]",
+     'mode, oid = (fields[0] if rev else ("100755" if os.access(os.path.join(ROOT, path), os.X_OK) else "100644")), '
+     '(fields[2] if rev else fields[1])', ((30, 3),)),
     ("guard_walk", "entries = owner_file_entries(revs_, paths_kept)",
      'entries = {k: v and ("", v[1]) for k, v in owner_file_entries(revs_, paths_kept).items()}', (31,)),
     ("kept_changes", "if now in had:",
@@ -456,6 +490,8 @@ MUTANTS = (
      'queue_lines([(p, k, a, "") for p, k, a, _d in queue_actions(prs, pushed_branches(prs))])', (34,)),
     ("queue_section", "queue_lines(queue_actions(prs, pushed_branches(prs)))",
      'queue_lines([(p, k, "merge", d) for p, k, _a, d in queue_actions(prs, pushed_branches(prs))])', (34,)),
+    ("owner_file_entries", "if result.returncode or len(found) > 1:", "if result.returncode:", ((35, 1),)),
+    ("owner_file_report", 'summary += f"; not read: the Git entry of {path} at {revision}"', "pass", ((35, 2),)),
 )
 
 
@@ -468,7 +504,7 @@ if __name__ == "__main__":
         sys.stderr.buffer.write(stderr)
         sys.exit(status)
     selected = [int(arg) for arg in sys.argv[1:] if arg.isdecimal()]
-    checks = run_checks(rows=selected or range(1, 35), mutants="--no-mutants" not in sys.argv)
+    checks = run_checks(rows=selected or range(1, 36), mutants="--no-mutants" not in sys.argv)
     for label, ok, detail in checks:
         print(f"{'ok' if ok else 'FAIL'} {label}" + ("" if ok else " " + detail))
     sys.exit(int(not all(ok for _, ok, _ in checks)))
