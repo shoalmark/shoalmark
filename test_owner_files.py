@@ -28,9 +28,10 @@ SIGNERS = REL + "/allowed_signers"
 INTENT = REL + "/TRIAGE.md"
 
 
-def environment(author, committer):
+def environment(author, committer, index=None):
     return dict(ENV, GIT_AUTHOR_NAME=author[0], GIT_AUTHOR_EMAIL=author[1],
-                GIT_COMMITTER_NAME=committer[0], GIT_COMMITTER_EMAIL=committer[1])
+                GIT_COMMITTER_NAME=committer[0], GIT_COMMITTER_EMAIL=committer[1],
+                **({"GIT_INDEX_FILE": str(index)} if index else {}))
 
 
 class Repo:
@@ -113,17 +114,17 @@ class Repo:
         self.regrade(mode)
         return self.commit("Change the mode", who, key, add=False)
 
-    def cli(self, args, who=SEAT, committer=None, tool=None):
+    def cli(self, args, who=SEAT, committer=None, tool=None, index=None):
         program = [sys.executable, "-I"]
         if sys.pycache_prefix:
             program += ["-X", f"pycache_prefix={sys.pycache_prefix}"]
         result = subprocess.run([*program, str(tool or HERE / "shoalmark.py"), "--root", str(self.root), *args],
-                                cwd=self.root, env=environment(who, committer or who), capture_output=True)
+                                cwd=self.root, env=environment(who, committer or who, index), capture_output=True)
         return result.returncode, result.stdout, result.stderr
 
-    def inside(self, args, who, committer):
+    def inside(self, args, who, committer, index=None):
         out, err = io.StringIO(), io.StringIO()
-        with patch.dict(os.environ, environment(who, committer), clear=True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with patch.dict(os.environ, environment(who, committer, index), clear=True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 code = fm.main(["--root", str(self.root), *args])
             except SystemExit as exc:
@@ -315,6 +316,15 @@ def cases(r, row):
         message.write_text("Change the mode\n", encoding="utf-8")
         yield (("--each-project", "--commit-msg", str(message)), 4,
                ("refused: this commit", FILE, MODE_WORDS, "from `100644` to `100755`", "its author"))
+        # the same change staged in an index file of its own, as `git commit` with a path hands the hook; the default one at HEAD
+        r.git("read-tree", "HEAD")
+        index = r.area / "next-index"
+        r.git("read-tree", f"--index-output={index}", "HEAD")
+        subprocess.run(["git", "update-index", "--chmod=+x", FILE], cwd=r.root, env=environment(SEAT, SEAT, index),
+                       check=True, capture_output=True)
+        assert not r.git("diff-index", "--cached", "--name-only", "HEAD")
+        yield (("--each-project", "--commit-msg", str(message)), 4,
+               ("refused: this commit", FILE, MODE_WORDS, "from `100644` to `100755`", "its author"), SEAT, SEAT, index)
     elif row in (31, 34):
         sha = r.regraded("100755")
         head = follow()
@@ -388,18 +398,19 @@ def run_checks(*, results=None, rows=range(1, 35), mutants=True):
             paths = None if row in (8, 25, 26, 27) else [] if row == 22 else ["sub/kept.toml"] if row in (13, 20) else [FILE]
             r = Repo(Path(tmp) / str(row), paths, signed=row != 17, elsewhere=row == 23)
             for n, (args, code, words, *people) in enumerate(cases(r, row), 1):
-                who, committer = people or (SEAT, SEAT)
+                who, committer, *own = people or (SEAT, SEAT)
+                index = own[0] if own else None             # an index file the case hands the tool, as git hands a hook
                 def observe():
                     if args == ("--queue",):
                         return queue(r, who, committer)
-                    return queue_section_beside(r, who, committer) if args == SECTION else r.inside(args, who, committer)
+                    return queue_section_beside(r, who, committer) if args == SECTION else r.inside(args, who, committer, index)
                 said = observe()
                 label = f"R{row}.{n}"
                 results.append((label, satisfies(said, code, words), str(said)))
                 if args == ("--queue",):
                     said = queue_process(r)
                 else:
-                    said = queue_process(r, "--fixture-section") if args == SECTION else r.cli(args, who, committer)
+                    said = queue_process(r, "--fixture-section") if args == SECTION else r.cli(args, who, committer, index=index)
                 results.append((label + " CLI", satisfies(said, code, words), str(said)))
                 for name, old, new, numbers in MUTANTS if mutants else ():
                     if (row not in numbers and (row, n) not in numbers) or (row == 9 and n == 4):
@@ -433,6 +444,8 @@ MUTANTS = (
     ("owner_file_entries", "entry = (mode, oid)", 'entry = (mode.replace("120000", "100644"), oid)', (29,)),
     ("triage_pending", "owner_file_entries(revisions, paths, env)",
      '{k: v and ("", v[1]) for k, v in owner_file_entries(revisions, paths, env).items()}', (30,)),
+    ("triage_pending", 'env = dict(nested_git_env(), **({"GIT_INDEX_FILE": os.environ["GIT_INDEX_FILE"]} if os.environ.get("GIT_INDEX_FILE") else {}))',
+     "env = nested_git_env()", ((30, 2),)),
     ("guard_walk", "entries = owner_file_entries(revs_, paths_kept)",
      'entries = {k: v and ("", v[1]) for k, v in owner_file_entries(revs_, paths_kept).items()}', (31,)),
     ("kept_changes", "if now in had:",
