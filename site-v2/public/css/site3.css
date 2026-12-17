@@ -8,9 +8,9 @@
 @font-face{font-family:"site-mono";font-weight:600;font-display:block;src:url("../fonts/mono-600.woff2") format("woff2")}
 /* ---------------- fixed tokens: the hail apps' own, dark and light ---------------- */
 :root{
-  --film:#05090d; --wall:#07111b; --page:rgb(13,23,32); --card:#132536; --card2:#15293d;
+  --film:#05090d; --wall:#07111b; --page:#0d1720; --card:#132536; --card2:#15293d;
   --i1:#d9e4ec; --i2:rgba(217,228,236,.76); --i3:rgba(217,228,236,.58); --sep:rgba(217,228,236,.10); --fill:rgba(217,228,236,.06); --fill2:rgba(217,228,236,.14);
-  --go:#4fd1a1; --on-go:rgb(13,23,32); --owed:#ee92d4; --pricke:#bccd8f; --sand:#f1e1b0; --help:#8fb9f3; --go-t:rgba(79,209,161,.11); --owed-t:rgba(238,146,212,.11);
+  --go:#4fd1a1; --on-go:#0d1720; --owed:#ee92d4; --pricke:#bccd8f; --sand:#f1e1b0; --help:#8fb9f3; --go-t:rgba(79,209,161,.11); --owed-t:rgba(238,146,212,.11);
   --paper:#f8f4e3; --sheet:#fbfbf7; --ink:#10202e; --ink2:rgba(16,32,46,.78); --ink3:rgba(16,32,46,.64); --rule-l:rgba(16,32,46,.13);
   --go-l:#17734f; --owed-l:#a0156e; --go-lt:rgba(23,115,79,.09); --owed-lt:rgba(160,21,110,.075);   /* the light green one step deeper than the apps' #1a7f5a */
   --sans:"site-sans",system-ui,sans-serif; --mono:"site-mono",ui-monospace,monospace;

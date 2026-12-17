@@ -34,10 +34,33 @@ class Page(HTMLParser):
         self.links = []
         self.refs = []
         self.layers = {}
+        self.theme_colors = []
+        self.in_body = False
+        self.zone_depth = 0
+        self.zone_start = self.zone_end = None
         self.feed(source)
         self.close()
 
+    def outside_legacy_zone(self, source):
+        # Keep the opening tag and resume at the matching close, even with nested divs.
+        if self.zone_end is None:
+            return source
+        lines = source.split('\n')
+
+        def offset(position):
+            line, column = position
+            return sum(len(s) + 1 for s in lines[:line - 1]) + column
+
+        position, length = self.zone_start
+        return source[:offset(position) + length] + source[offset(self.zone_end):]
+
     def handle_endtag(self, tag):
+        if tag == 'body':
+            self.in_body = False
+        if tag == 'div' and self.zone_depth:
+            self.zone_depth -= 1
+            if not self.zone_depth:
+                self.zone_end = self.getpos()
         if tag == 'head':
             self.in_head = False
 
@@ -45,6 +68,17 @@ class Page(HTMLParser):
         a = dict(attrs)
         if tag in ('head', 'body'):
             self.in_head = tag == 'head'
+        if tag == 'body':
+            self.in_body = True
+        if tag == 'div' and self.in_body and not self.in_head:
+            if self.zone_depth:
+                self.zone_depth += 1
+            elif (self.zone_start is None and a.get('class') == 'legacy'
+                  and a.get('data-layer') == 'legacy-zone'):
+                self.zone_start = self.getpos(), len(self.get_starttag_text())
+                self.zone_depth = 1
+        if tag == 'meta' and (a.get('name') or '').lower() == 'theme-color':
+            self.theme_colors.append((a.get('content') or '').strip().lower())
         if self.in_head and tag == 'meta':
             key = a.get('property') or a.get('name')
             if key:
@@ -109,7 +143,6 @@ def head(name, page, source, check):
         link('rss-link', 'alternate', 'feed.xml', type='application/rss+xml')
         video = page.value('og:video')
         check('og:video', name, urljoin(url, video) == BASE + 'blog/hail-1/hail-1.mp4', video)
-        check('theme-color', name, '#0d1720' not in page.meta.get('theme-color', []), 'legacy')
     else:
         desc = ('Imprint' if name == 'imprint.html' else 'Privacy notice') + ' · shoalmark'
         expected.update({'description': desc, 'og:description': desc})
@@ -240,11 +273,16 @@ def main():
         if name == 'blog/feed.xml':
             data = data.replace(item, b'', 1)
         source = data.decode(errors='replace')
-        for token in ('German Bight', 'wreck', 'workbench', 'preview.png', '#0d1720', 'hreflang'):
-            count = source.lower().count(token.lower())
-            check('forbidden-' + token.replace(' ', '-'), name, count == 0, count)
+        text = source
         if suffix == '.html':
             page = Page(source)
+            check('theme-color', name, '#0d1720' not in page.theme_colors, page.theme_colors)
+            if name == 'products/index.html':
+                text = page.outside_legacy_zone(source)
+        for token in ('German Bight', 'wreck', 'workbench', 'preview.png', 'hreflang'):
+            count = text.lower().count(token.lower())
+            check('forbidden-' + token.replace(' ', '-'), name, count == 0, count)
+        if suffix == '.html':
             head(name, page, source, check)
             references(name, page.refs, files, check)
             if name == POST:

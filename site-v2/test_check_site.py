@@ -49,6 +49,10 @@ def mutations():
     yield 'date', 'front-matter', MD, 'date: 2026', 'date: 2025'
     yield 'install', 'install', MD, BASE + '#install', BASE
     yield 'old-copy', 'forbidden-workbench', 'llms.txt', '# hail', '# workbench'
+    products = 'products/index.html'
+    yield 'zone-head', 'forbidden-workbench', products, '<title>', '<title>workbench '
+    yield 'theme', 'theme-color', HOME, '</head>', '<meta name="theme-color" content="#0d1720"></head>'
+    yield 'zone-leak', 'forbidden-workbench', products, '</main>', '<p>workbench</p></main>'
     yield 'stand-in', 'slot', 'imprint.html', '', 'stand-in'
     yield 'byte', 'forma', 'assets/pricke.svg', '#bccd8f', '#bccd8e'
 
