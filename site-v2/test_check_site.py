@@ -45,7 +45,7 @@ def mutations():
     yield 'eighth', 'sitemap', 'sitemap.xml', '</urlset>', '<url><loc>' + BASE + '404.html</loc></url></urlset>'
     yield 'robots', 'robots', 'robots.txt', 'Sitemap: ' + BASE + 'sitemap.xml\n', ''
     bullets = (PUBLIC / MD).read_text().split('**TL;DR:**\n\n')[1].split('\n\n')[0]
-    yield 'twice', 'tldr', MD, bullets, bullets + '\n\n' + bullets
+    yield 'twice-tldr', 'tldr', MD, bullets, bullets + '\n\n' + bullets
     yield 'date', 'front-matter', MD, 'date: 2026', 'date: 2025'
     yield 'install', 'install', MD, BASE + '#install', BASE
     yield 'old-copy', 'forbidden-workbench', 'llms.txt', '# hail', '# workbench'
@@ -55,6 +55,69 @@ def mutations():
     yield 'zone-leak', 'forbidden-workbench', products, '</main>', '<p>workbench</p></main>'
     yield 'stand-in', 'slot', 'imprint.html', '', 'stand-in'
     yield 'byte', 'forma', 'assets/pricke.svg', '#bccd8f', '#bccd8e'
+
+    zone = '<div class="legacy" data-layer="legacy-zone"'
+    end = '</div></main>'
+    word = '<p>workbench</p>'
+    source = (PUBLIC / products).read_text()
+    wrapped = source.replace('<h2>A workbench', '<h2>A desk', 1)
+    wrapped = wrapped.replace(zone, zone + '>' + word + '</div>' + zone, 1)
+    yield 'spill', 'legacy-zone', products, end, '</main>' + word + '</div>'
+    yield 'wrapped', 'legacy-zone', products, source, wrapped
+    yield 'unclosed', 'legacy-zone', products, end, '</main>'
+    yield 'nested', 'legacy-zone', products, end, zone + '></div>' + end
+    yield 'twice', 'legacy-zone', products, '</main>', zone + '></div></main>'
+    yield 'other', 'legacy-zone', products, zone, '<div class="legacy" data-layer="other"'
+    yield 'zone-bytes', 'legacy-zone-bytes', products, 'A workbench', 'a workbench'
+
+    blog = 'blog/index.html'
+    agent = re.search('<link rel="alternate" type="text/plain"[^>]+>', home)[0]
+    yield 'extra', 'alternates', blog, '</head>', agent + '</head>'
+    yield 'attribute', 'meta-keys', HOME, 'property="og:type"', 'name="og:type"'
+    title = re.search('<meta property="og:title"[^>]+>', home)[0]
+    yield 'dup-meta', 'meta-keys', HOME, title, title * 2
+    yield 'both-keys', 'meta-keys', HOME, 'property="og:type"', 'name="og:type" property="og:type"'
+    yield 'dup-alternate', 'alternates', HOME, agent, agent + agent.replace('for agents', 'again')
+    yield 'locale', 'og:locale', HOME, 'content="en_GB"', 'content="de_DE"'
+    yield 'picture', 'relative', HOME, '<img ', '<img srcset="absent.png 2x" '
+    yield 'preload', 'relative', HOME, '</head>', (
+        '<link rel="preload" imagesrcset="assets/og-card.png 1x, absent.png 2x"></head>')
+    yield 'agenthost', 'absolute', 'llms.txt', '- [hail](https://github.com/shoalmark/hail)', (
+        '- <https://invalid.example/>')
+    yield 'refdef', 'absolute', MD, '# hail', '[x]: https://invalid.example/\n# hail'
+    yield 'bare', 'absolute', MD, '# hail', 'https://invalid.example/\n# hail'
+    yield 'unread', 'link-form', MD, '# hail', '[x](bad link)\n# hail'
+    yield 'video', 'relative', 'blog/hail-1.html', '', (
+        '<head><meta property="og:video" content="hail-1/hail-1.mp4"></head>')
+
+    yield 'feed', 'feed-bytes', FEED, '</channel>', '<link>https://invalid.example/</link></channel>'
+    item = (HERE / 'hail-1-item.xml').read_text()
+    edit = item.replace('<item>', '<item >').replace('<guid>', '<guid>x')
+    feed = (PUBLIC / FEED).read_text()
+    altered = feed.replace(item, '<!--' + item + '-->' + edit)
+    altered = altered.replace('workbench', 'desk', 2).replace('desk', 'workbench', 1)
+    yield 'altered', 'feed-bytes', FEED, feed, altered
+    guid = '<guid>' + BASE + POST + '</guid>'
+    yield 'dup-field', 'feed-bytes', FEED, guid, guid * 2
+    yield 'icon', 'icons', HOME, '</head>', '<link rel="shortcut icon" href="assets/pricke.svg"></head>'
+
+    yield 'why', 'nav-why', HOME, 'href="/#in-brief"', 'href="/#install"'
+    yield 'anchor', 'in-brief', HOME, 'id="in-brief"', 'id="tldr"'
+    yield 'docs', 'nav-docs', HOME, '/shoalmark/hail"', '/shoalmark/skills"'
+    yield 'tracker', 'btn-open-the-tracker', products, 'https://tracker.shoalmark.tools/', BASE
+    yield 'duplicate-id', 'fragment', POST, '</body>', '<span id="what"></span></body>'
+    yield 'fragment', 'fragment', POST, 'href="#what"', 'href="#unknown"'
+    yield 'agents', 'agent-guide', 'llms.txt', '[Blog]', '[News]'
+    yield 'prompt', 'prompts', HOME, 'data-prompt="de"', 'data-prompt="fr"'
+    yield 'language-choice', 'languages', HOME, 'data-set-lang="de"', 'data-set-lang="fr"'
+    yield 'missing-file-inventory', 'inventory', 'robots.txt', '', None
+    yield 'extra-file', 'inventory', 'stray.txt', '', 'stray'
+    error = '404.html'
+    section = re.search('<section class="bloghead">.*?</section>', (PUBLIC / error).read_text())[0]
+    yield '404-head', '404-head', error, section, ''
+    yield '404-products-css', '404-styles', error, '</head>', (
+        '<link rel="stylesheet" href="/css/products.css"></head>')
+    yield '404-title', '404-title', error, 'Not found · shoalmark', 'Not found.'
 
 
 def run(folder, *options):
@@ -80,9 +143,13 @@ def main():
         source = path.read_text() if path.exists() else ''
         if old not in source:
             raise ValueError(name)
-        path.write_text(source.replace(old, new, 1))
-        result = run(folder)
-        if result.returncode == 1 and f'FAIL {rule} {file}:' in result.stdout:
+        if new is None:
+            path.rename(scratch / 'omitted.txt')
+        else:
+            path.write_text(source.replace(old, new, 1))
+        result = run(folder, '--deploy') if name == 'video' else run(folder)
+        target = 'public' if rule == 'inventory' else file
+        if result.returncode == 1 and f'FAIL {rule} {target}:' in result.stdout:
             print(f'ok break {name}: refused by {rule}')
             refused += 1
         else:

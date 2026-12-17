@@ -1,4 +1,4 @@
-The shoalmark.tools site is served from public/ by its own Worker (see wrangler.jsonc once A2 lands). The deploy supplies imprint.html, privacy.html and blog/hail-1.html as described in SLOTS.md. From site-v2 run `python3 -I check_site.py public` and `python3 -I test_check_site.py`. Use `python3 -I check_site.py <folder> --deploy` on the assembled copy.
+The shoalmark.tools site is served from public/ by its own Worker (see wrangler.jsonc once A2 lands). The deploy supplies imprint.html, privacy.html and blog/hail-1.html as described in SLOTS.md. From site-v2 run `python3 -I check_site.py public` and `python3 -I test_check_site.py`. Use `python3 -I check_site.py <folder> --deploy` on the assembled copy. The checks cover the file inventory, page structure, exact link destinations, feed bytes and deliberate breaks on scratch copies.
 
 # shoalmark.tools · site round 3c (direction B), the pre-deploy update
 

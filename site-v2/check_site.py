@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import re
 import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit, unquote
@@ -26,78 +27,139 @@ BULLETS = [
 ]
 
 
+HOME = 'index.html'
+PRODUCTS = 'products/index.html'
+BLOG = 'blog/index.html'
+ERROR = '404.html'
+ZONE_HASH = 'c4fb2e6989f7eac6c96395f78f815d08cab074e4b4063cf2f280652bf1c293f8'
+PROMPTS = {
+    'en': '35b2bd913f269742f1f2722d2b2557c2f2fc1cf452c27a8638cf0d9adc8b4659',
+    'de': 'aaf258f3b719c7adc68b969b2c1f5534ff8d3d55442b91f768737e0bd6c32c87',
+}
+VOID = set('area base br col embed hr img input link meta param source track wbr'.split())
+
+
+def candidates(value):
+    # A URL ends at whitespace. A trailing comma also ends a descriptorless candidate.
+    while value:
+        value = value.lstrip()
+        match = re.match(r'\S+', value)
+        if not match:
+            break
+        url = match[0]
+        value = value[match.end():]
+        yield url.rstrip(',')
+        if not url.endswith(','):
+            value = value.partition(',')[2]
+
+
 class Page(HTMLParser):
+    """Keep element ancestry for wiring and source offsets for byte comparisons."""
+
     def __init__(self, source):
         super().__init__()
-        self.in_head = False
+        self.source = source
+        self.lines = [0] + [m.end() for m in re.finditer('\n', source)]
+        self.root = ET.Element('document')
+        self.stack = [self.root]
+        self.starts = {}
+        self.ends = {}
+        self.mismatches = []
         self.meta = {}
+        self.bad_meta = []
+        self.outside_head = []
         self.links = []
         self.refs = []
-        self.layers = {}
         self.theme_colors = []
-        self.in_body = False
-        self.zone_depth = 0
-        self.zone_start = self.zone_end = None
         self.feed(source)
         self.close()
 
-    def outside_legacy_zone(self, source):
-        # Keep the opening tag and resume at the matching close, even with nested divs.
-        if self.zone_end is None:
-            return source
-        lines = source.split('\n')
+    def source_offset(self):
+        line, column = self.getpos()
+        return self.lines[line - 1] + column
 
-        def offset(position):
-            line, column = position
-            return sum(len(s) + 1 for s in lines[:line - 1]) + column
+    def raw(self, node):
+        if node not in self.ends:
+            return ''
+        return self.source[self.starts[node]:self.ends[node]]
 
-        position, length = self.zone_start
-        return source[:offset(position) + length] + source[offset(self.zone_end):]
+    def layer(self, key):
+        return self.root.findall(f'.//*[@data-layer="{key}"]')
+
+    def handle_data(self, data):
+        node = self.stack[-1]
+        node.text = (node.text or '') + data
 
     def handle_endtag(self, tag):
-        if tag == 'body':
-            self.in_body = False
-        if tag == 'div' and self.zone_depth:
-            self.zone_depth -= 1
-            if not self.zone_depth:
-                self.zone_end = self.getpos()
-        if tag == 'head':
-            self.in_head = False
+        if tag in VOID:
+            return
+        if self.stack[-1].tag != tag:
+            self.mismatches.append(tag)
+            return
+        node = self.stack.pop()
+        self.ends[node] = self.source.find('>', self.source_offset()) + 1
 
     def handle_starttag(self, tag, attrs):
-        a = dict(attrs)
-        if tag in ('head', 'body'):
-            self.in_head = tag == 'head'
-        if tag == 'body':
-            self.in_body = True
-        if tag == 'div' and self.in_body and not self.in_head:
-            if self.zone_depth:
-                self.zone_depth += 1
-            elif (self.zone_start is None and a.get('class') == 'legacy'
-                  and a.get('data-layer') == 'legacy-zone'):
-                self.zone_start = self.getpos(), len(self.get_starttag_text())
-                self.zone_depth = 1
-        if tag == 'meta' and (a.get('name') or '').lower() == 'theme-color':
-            self.theme_colors.append((a.get('content') or '').strip().lower())
-        if self.in_head and tag == 'meta':
-            key = a.get('property') or a.get('name')
-            if key:
-                self.meta.setdefault(key, []).append(a.get('content', ''))
-        if self.in_head and tag == 'link':
+        a = {key: value or '' for key, value in attrs}
+        node = ET.SubElement(self.stack[-1], tag, a)
+        self.starts[node] = self.source_offset()
+        in_head = any(parent.tag == 'head' for parent in self.stack)
+        if tag not in VOID:
+            self.stack.append(node)
+        if len(a) != len(attrs):
+            self.mismatches.append('duplicate attribute on ' + tag)
+        if tag == 'meta':
+            if a.get('name', '').lower() == 'theme-color':
+                self.theme_colors.append(a.get('content', '').strip().lower())
+            for attr in ('property', 'name'):
+                if attr not in a:
+                    continue
+                key = a[attr].lower()
+                required = 'property' if key.startswith(('og:', 'article:')) else 'name'
+                if key.startswith(('og:', 'article:', 'twitter:')) or key == 'description':
+                    if (not in_head or attr != required or ('name' in a and 'property' in a)
+                            or key in self.meta or len(a) != len(attrs)):
+                        self.bad_meta.append(key)
+                if in_head:
+                    self.meta.setdefault(key, []).append(a.get('content', ''))
+                    if key in ('og:video', 'og:image'):
+                        self.refs.append(a.get('content', ''))
+        if tag == 'link':
             self.links.append(a)
+            if not in_head:
+                self.outside_head.append(a.get('href'))
         for key in ('href', 'src', 'poster'):
             if key in a:
-                self.refs.append(a[key] or '')
-        if tag == 'a' and 'data-layer' in a:
-            self.layers[a['data-layer']] = a.get('href')
+                self.refs.append(a[key])
+        for key in ('srcset', 'imagesrcset'):
+            if key in a:
+                self.refs.extend(candidates(a[key]))
 
     def value(self, key):
         values = self.meta.get(key, [])
         return values[0] if len(values) == 1 else ''
 
+    def related(self, rel):
+        return [a for a in self.links if rel in a.get('rel', '').lower().split()]
+
     def targets(self, rel, **attrs):
-        return [a.get('href') for a in self.links if a.get('rel') == rel
-                and all(a.get(k) == v for k, v in attrs.items())]
+        return [a.get('href') for a in self.related(rel)
+                if all(a.get(k) == v for k, v in attrs.items())]
+
+    def outside_legacy_zone(self, check):
+        markers = self.layer('legacy-zone')
+        legacy = [n for n in self.root.iter() if 'legacy' in n.get('class', '').split()]
+        mains = self.root.findall('.//body//main')
+        valid = (len(markers) == len(mains) == 1 and markers == legacy
+                 and markers[0].tag == 'div' and markers[0] in mains[0]
+                 and markers[0] in self.ends and mains[0] in self.ends
+                 and self.ends[markers[0]] < self.ends[mains[0]] and not self.mismatches)
+        check('legacy-zone', PRODUCTS, valid, (len(markers), len(legacy), self.mismatches))
+        digest = hashlib.sha256(self.raw(markers[0]).encode()).hexdigest() if valid else ''
+        check('legacy-zone-bytes', PRODUCTS, digest == ZONE_HASH, digest)
+        if digest != ZONE_HASH:
+            return self.source
+        return self.source[:self.starts[markers[0]]] + self.source[self.ends[markers[0]]:]
 
 
 def canonical(name):
@@ -109,6 +171,20 @@ def head(name, page, source, check):
         seen = page.targets(rel, **attrs)
         check(rule, name, seen == [target], seen)
 
+    check('meta-keys', name, not page.bad_meta, page.bad_meta)
+    check('markup', name, not page.mismatches, page.mismatches)
+    check('icon-source', name, not any('pricke.svg' in unquote(a.get('href', '')).lower()
+                                       for a in page.links), 'old icon')
+    allowed = []
+    if name == HOME:
+        allowed.append(('text/plain', BASE + 'llms.txt'))
+    if name in (BLOG, POST, OLD):
+        allowed.append(('application/rss+xml', 'feed.xml'))
+    if name in (POST, OLD):
+        allowed.append(('text/markdown', name.split('/')[-1].replace('.html', '.md')))
+    seen = [(a.get('type', ''), a.get('href', '')) for a in page.related('alternate')]
+    check('alternates', name, sorted(seen) == sorted(allowed), seen)
+    check('head-links', name, not page.outside_head, page.outside_head)
     link('ico', 'icon', '/favicon.ico', sizes='any')
     link('svg', 'icon', '/assets/favicon.svg', type='image/svg+xml')
     check('icons', name, len(page.targets('icon')) == 2, page.targets('icon'))
@@ -119,6 +195,7 @@ def head(name, page, source, check):
     expected = {'og:type': 'website', 'og:site_name': 'shoalmark', 'og:url': url,
                 'og:image': CARD, 'og:image:alt': ALT, 'twitter:card': 'summary_large_image'}
     if name in PAGES:
+        expected['description'] = page.value('description')
         expected.update({'og:image:width': '1200', 'og:image:height': '630', 'og:locale': 'en_GB'})
         check('locale-alternate', name, 'og:locale:alternate' not in page.meta, 'present')
         if name == 'index.html':
@@ -157,11 +234,112 @@ def head(name, page, source, check):
         check(key, name, value and page.value(key) == value, page.meta.get(key))
 
 
-def references(name, refs, files, check):
-    missing, other = [], []
+def wiring(name, page, files, check):
+    def layer_link(layer, target, rule=None):
+        seen = [node.get('href') if node.tag == 'a' else None for node in page.layer(layer)]
+        check(rule or layer, name, seen == [target], seen)
+
+    def group(layer, targets):
+        nodes = page.layer(layer)
+        seen = [a.get('href') for node in nodes for a in node.iter('a')]
+        check(layer, name, len(nodes) == 1 and seen == targets, seen)
+
+    for prefix in ('nav-', 'sheet-'):
+        layer_link(prefix + 'why', '/#in-brief')
+        layer_link(prefix + 'docs', GIT + 'hail')
+    prefix = '' if name == HOME else '/' if name == ERROR else '../'
+    legal = [prefix + 'imprint.html', prefix + 'privacy.html']
+    group('legal', legal)
+    footer = page.root.findall('.//footer//a')
+    check('slot-links', name, [a.get('href') for a in footer[-2:]] == legal, 'wrong legal links')
+    if name in (HOME, BLOG, POST):
+        targets = [a.get('href') for a in footer[1:4]]
+        check('footer', name, targets == ['/#in-brief', '/#install', GIT + 'hail'], targets)
+    if name == PRODUCTS:
+        layer_link('btn-open-the-tracker', 'https://tracker.shoalmark.tools/')
+        group('crumb', ['/products/'])
+    if name == BLOG:
+        group('card-lead', ['hail-2.html'] * 3)
+        group('card-hail-1', ['hail-1.html'] * 3)
+    if name == POST:
+        titles = [node.text for node in page.root.findall('.//head/title')]
+        check('article-title', name, titles == [page.value('og:title')], titles)
+        layer_link('post-markdown', 'hail-2.md')
+        group('post-more', ['index.html', 'hail-1.html'])
+    if name == HOME:
+        layer_link('btn-why', '/#in-brief')
+        group('panel-direct', [GIT + 'hail-releases'])
+        layers = ['shoalmark-hail', *REPOS[1:4], 'skills-v2-0-0']
+        for layer, repo in zip(layers, REPOS):
+            layer_link('src-' + layer, GIT + repo, 'repo-' + repo)
+        labels = [n.text.strip() for card in page.layer('src-hail-proofs')
+                  for n in card.findall('span[@class="s"]') if n.text]
+        check('proofs-open', name, labels == ['Open'], labels)
+        sections = [(n.tag, n.get('id')) for n in page.layer('sec-tldr')]
+        check('in-brief', name, sections == [('section', 'in-brief')], sections)
+        buttons = [(n.tag, n.get('data-set-lang')) for n in page.root.findall('.//*[@data-set-lang]')]
+        check('languages', name, buttons == [('button', 'en'), ('button', 'de')], buttons)
+        prompts = [(n.get('data-prompt'), hashlib.sha256(page.raw(n).encode()).hexdigest())
+                   for n in page.root.findall('.//*[@data-prompt]')]
+        check('prompts', name, prompts == list(PROMPTS.items()), prompts)
+        answer = page.root.find('.//section[@data-layer="sec-tldr"]//dd')
+        paragraph = ''.join(answer.itertext()) if answer is not None else ''
+        links = [(repo, GIT + repo) for repo in REPOS[:-1]]
+        links.extend([('skills v2.0.0', GIT + 'skills'), ('shoalmark', BASE),
+                      ('Blog', BASE + 'blog/'), ('Products', BASE + 'products/'),
+                      ('Tracker documentation', 'https://tracker.shoalmark.tools/')])
+        expected = '# hail v0.2.0\n\n' + paragraph + '\n\n'
+        expected += ''.join(f'- [{label}]({url})\n' for label, url in links)
+        check('agent-guide', 'llms.txt', paragraph and files.get('llms.txt') == expected.encode(),
+              'title, answer or links differ')
+    if name == ERROR:
+        section = page.root.find('.//body[@class="site blog"]/main/section[@class="bloghead"]')
+        box = section.find('div[@class="bw"]') if section is not None else None
+        valid = (box is not None and [n.tag for n in box] == ['p', 'h1', 'p']
+                 and box[0].get('class') == 'eyebrow' and box[0].text == 'shoalmark.tools'
+                 and box[1].text == 'Not found.' and box[2].get('class') == 'sub'
+                 and [a.get('href') for a in box[2].findall('a')] == ['/', '/blog/'])
+        check('404-head', name, valid, 'missing heading or navigation')
+        check('404-title', name, page.root.findtext('.//head/title') == 'Not found · shoalmark',
+              'wrong title')
+        styles = page.targets('stylesheet')
+        check('404-styles', name, styles == ['/css/site3.css'] and
+              not any('products.css' in ref for ref in page.refs), styles)
+
+
+def text_links(source, name, check):
+    """Accept the site's Markdown subset and flag unparsed link syntax."""
+    refs = []
+
+    def collect(match):
+        refs.append(match[1].strip('<>'))
+        return ''
+
+    target = r'(<[^<>\n]+>|[^\s()<>]+)(?:\s+"[^"]*")?'
+    rest = re.sub(r'\]\(\s*' + target + r'\s*\)', collect, source)
+    rest = re.sub(r'(?m)^\s*\[[^\]\n]+\]:\s*' + target + r'[ \t]*$', collect, rest)
+    rest = re.sub(r'<([a-zA-Z][\w+.-]*:[^<>\s]+)>', collect, rest)
+    rest = re.sub(r'https?://[^\s<>()"\x60]+', lambda m: collect_url(m, refs), rest, flags=re.I)
+    unknown = re.search(r'\]\s*(?:\(|:|\[)|<(?:a|img|source)\s|https?://', rest, re.I)
+    check('link-form', name, not unknown, unknown[0] if unknown else '')
+    return refs
+
+
+def collect_url(match, refs):
+    refs.append(match[0].rstrip('.,;:!?'))
+    return ''
+
+
+def references(name, refs, files, pages, check):
+    missing, other, fragments = [], [], []
+    local = set()
     for ref in refs:
         if ref in EXTERNAL:
             continue
+        if name in ('fonts/LICENSE-sans.txt', 'fonts/LICENSE-mono.txt'):
+            if ref == 'http://scripts.sil.org/OFL' or (
+                    name == 'fonts/LICENSE-sans.txt' and ref == 'https://github.com/rsms/inter'):
+                continue
         try:
             url = urlsplit(ref)
             absolute = bool(url.scheme or url.netloc)
@@ -173,14 +351,44 @@ def references(name, refs, files, check):
             target += 'index.html'
         if absolute and not ref.startswith(BASE):
             other.append(ref)
-        elif not ref or (target not in files and target not in SLOTS):
+            continue
+        local.add(target)
+        if not ref or (target not in files and target not in SLOTS):
             (other if absolute else missing).append(ref)
+        if url.fragment:
+            ids = [n.get('id') for n in pages[target].root.iter()] if target in pages else []
+            if ids.count(unquote(url.fragment)) != 1:
+                fragments.append(ref)
     check('placeholder', name, '#' not in refs, 'bare #')
     check('relative', name, not missing, missing)
     check('absolute', name, not other, other)
+    check('fragment', name, not fragments, fragments)
+    return local
 
 
-def manifests(files, description, item, check):
+def expected_feed(article, item):
+    title = article.value('og:title').removesuffix(' · shoalmark blog')
+    links = article.targets('canonical')
+    url = links[0] if len(links) == 1 and links[0] else ''
+    prefix = f'''<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+<channel>
+<title>shoalmark · blog</title>
+<link>{BASE}blog/</link>
+<description>Notes from building hail, the open protocol for people and agents.</description>
+<atom:link href="{BASE}blog/feed.xml" rel="self" type="application/rss+xml"/>
+<item>
+<title>{escape(title)}</title>
+<link>{escape(url)}</link>
+<guid>{escape(url)}</guid>
+<pubDate>Thu, 17 Dec 2026 00:00:00 +0000</pubDate>
+<description>{escape(article.value('og:description'))}</description>
+</item>
+'''.encode()
+    return prefix + item + b'\n</channel>\n</rss>\n', len(prefix)
+
+
+def manifests(files, description, check):
     name = 'blog/feed.xml'
     raw = files.get(name, b'')
     try:
@@ -199,8 +407,6 @@ def manifests(files, description, item, check):
     items = feed.findall('channel/item')
     order = [x.findtext('link') for x in items]
     check('order', name, order == [BASE + POST, BASE + OLD], order)
-    blocks = re.findall(b'<item>.*?</item>', raw, re.S)
-    check('historical-item', name, len(blocks) == 2 and blocks[1] == item, 'different item bytes')
     for key, value in {'title': TITLE, 'description': description, 'guid': BASE + POST,
                        'pubDate': 'Thu, 17 Dec 2026 00:00:00 +0000'}.items():
         seen = feed.findtext('channel/item/' + key)
@@ -248,60 +454,77 @@ def main():
         path = args.folder / name
         present = path.is_file() if args.deploy else path.exists() or path.is_symlink()
         check('slot', name, present == args.deploy, 'present' if present else 'missing')
+    actual_files = set()
     for path in sorted(args.folder.rglob('*')):
         name = path.relative_to(args.folder).as_posix()
+        if path.is_symlink():
+            check('inventory', name, False, 'symbolic link')
+            continue
+        if path.is_file():
+            actual_files.add(name)
         if path.is_file() and (args.deploy or name not in SLOTS):
             files[name] = path.read_bytes()
     for name in PAGES + ['404.html', 'llms.txt', 'favicon.ico', 'assets/favicon.svg']:
         check('required', name, files.get(name), 'missing or empty')
 
+    inventory = {ERROR, 'llms.txt', 'favicon.ico', 'assets/favicon.svg', 'robots.txt',
+                 'sitemap.xml', 'blog/feed.xml', POST, 'blog/hail-2.md'}
     changes = (HERE / 'CHANGES-FROM-FORMA.md').read_text()
     listed = set(re.findall(r'^- \x60([^\x60]+)\x60', changes, re.M))
     for line in (HERE / 'FORMA-SHA256SUMS').read_text().splitlines():
         digest, original = line.split(None, 1)
+        if (original.startswith('public/') and
+                original not in ('public/blog/post.html', 'public/blog/post.md')):
+            inventory.add(original.removeprefix('public/'))
         if original not in listed:
             name = original.removeprefix('public/')
             actual = hashlib.sha256(files.get(name, b'')).hexdigest()
             check('forma', name, digest == actual, actual)
 
     item = (HERE / 'hail-1-item.xml').read_bytes()
-    description = ''
+    pages = {name: Page(data.decode(errors='replace')) for name, data in files.items()
+             if name.endswith('.html')}
+    article = pages.get(POST, Page(''))
+    expected, start = expected_feed(article, item)
+    feed = files.get('blog/feed.xml', b'')
+    check('feed-bytes', 'blog/feed.xml', feed == expected, 'different feed bytes')
+    end = start + len(item)
+    historical = feed[start:end] == item
+    check('historical-item', 'blog/feed.xml', historical, 'different item bytes')
+
     for name, data in files.items():
         suffix = Path(name).suffix.lower()
         if suffix in ('.png', '.woff2', '.ttf', '.ico', '.mp4', '.webm', '.jpg'):
             continue
-        if name == 'blog/feed.xml':
-            data = data.replace(item, b'', 1)
+        if name == 'blog/feed.xml' and historical:
+            data = data[:start] + data[end:]
         source = data.decode(errors='replace')
         text = source
-        if suffix == '.html':
-            page = Page(source)
-            check('theme-color', name, '#0d1720' not in page.theme_colors, page.theme_colors)
-            if name == 'products/index.html':
-                text = page.outside_legacy_zone(source)
+        if name == PRODUCTS:
+            text = pages[name].outside_legacy_zone(check)
         for token in ('German Bight', 'wreck', 'workbench', 'preview.png', 'hreflang'):
             count = text.lower().count(token.lower())
             check('forbidden-' + token.replace(' ', '-'), name, count == 0, count)
-        if suffix == '.html':
+        if name in pages:
+            page = pages[name]
+            check('theme-color', name, '#0d1720' not in page.theme_colors, page.theme_colors)
             head(name, page, source, check)
-            references(name, page.refs, files, check)
-            if name == POST:
-                description = page.value('og:description')
-            if name == 'index.html':
-                layers = ['shoalmark-hail', *REPOS[1:4], 'skills-v2-0-0']
-                for layer, repo in zip(layers, REPOS):
-                    seen = page.layers.get('src-' + layer)
-                    check('repo-' + repo, name, seen == GIT + repo, seen)
-                card = re.search(r'data-layer="src-hail-proofs"[^>]*>(.*?)</a>', source, re.S)
-                badge = re.search(r'<span class="s">(.*?)</span>', card[1], re.S) if card else None
-                label = re.sub('<[^>]+>', '', badge[1]).strip() if badge else ''
-                check('proofs-open', name, label == 'Open', label)
-                check('in-brief', name, 'id="in-brief"' in source, 'missing anchor')
+            local = references(name, page.refs, files, pages, check)
+            if args.deploy and name in SLOTS:
+                inventory.add(name)
+                inventory.update(local)
+                check('slot-targets', name, local <= files.keys(), sorted(local - files.keys()))
+            if name in PAGES + [ERROR]:
+                wiring(name, page, files, check)
         elif suffix in ('.md', '.txt'):
-            references(name, re.findall(r'\]\(([^)]+)\)', source), files, check)
+            refs = text_links(source, name, check)
+            references(name, refs, files, pages, check)
+            if name == 'blog/hail-2.md':
+                check('older-link', name, refs.count('hail-1.html') == 1, 'missing older post')
         elif suffix == '.css':
-            references(name, re.findall(r"""url\(['"]?([^'")]+)""", source), files, check)
-    manifests(files, description, item, check)
+            references(name, re.findall(r"""url\(['"]?([^'")]+)""", source), files, pages, check)
+    check('inventory', 'public', actual_files == inventory, sorted(actual_files ^ inventory))
+    manifests(files, article.value('og:description'), check)
     print(f'check_site: {total} checks, {failed} failed')
     return int(bool(failed))
 
