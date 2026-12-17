@@ -1,0 +1,59 @@
+/* site1 · /products: the new top bar and page around one fenced zone where the earlier tracker keeps its own look (its colours, its game screen, its chart and its
+   pixel type). Everything of that look is scoped to .legacy and lives in this file alone. "tracker-pixel" is the family the site maps to the tracker's
+   own pixel face; where it is not loaded, the zone draws in the mono. */
+.prod-page{background:var(--film)}
+.prod{display:grid;grid-template-columns:minmax(0,420px) minmax(0,1fr);gap:64px;align-items:center;max-width:var(--max);margin:0 auto;padding:40px 0 48px;min-height:calc(100vh - 72px)}
+.prod .crumb{font:400 13px/1 var(--mono);color:var(--i3);margin-bottom:22px}
+.prod .crumb a{color:var(--i2)}
+.prod h1{font-size:46px;line-height:1.08;letter-spacing:-.025em}
+.prod .badge{display:inline-block;margin:16px 0 0;font:600 13px/1 var(--mono);letter-spacing:.01em;color:var(--i2);border:1px solid var(--fill2);border-radius:999px;padding:7px 12px}
+.prod .sub{margin:22px 0 30px;font-size:17px;line-height:1.6;color:var(--i2)}
+.prod .fence-note{margin-top:28px;padding-top:18px;border-top:1px solid var(--sep);font-size:14px;line-height:1.5;color:var(--i3)}
+/* ---------------- the fenced zone ---------------- */
+.legacy{--t-abyss:#050b12;--t-deep:#07111b;--t-sea:#0e1f30;--t-band:#15293d;--t-drying:#b8c98c;--t-watt:#bccd8f;--t-land:#e8d4a0;--t-ink:#d9e4ec;--t-magenta:#ee92d4;--t-blue:#8fb9f3;
+  --t-pix:"tracker-pixel",var(--mono);
+  position:relative;background:var(--t-abyss);color:var(--t-ink);font:400 14px/1.6 var(--mono);border-radius:6px;overflow:hidden;
+  box-shadow:0 0 0 1px rgba(217,228,236,.16),0 0 0 9px var(--film),0 0 0 10px rgba(217,228,236,.10),0 30px 80px rgba(0,0,0,.5)}
+.legacy .hud{display:flex;align-items:center;gap:22px;padding:11px 18px;background:var(--t-band);border-bottom:2px solid var(--t-drying);font:400 12px/1 var(--t-pix);letter-spacing:.04em;white-space:nowrap}
+.legacy .hud .hb{display:inline-flex;align-items:center;gap:8px}
+.legacy .hud .hb b{font-weight:600;color:var(--t-ink)}
+.legacy .hud .hn{margin-left:auto;display:flex;gap:16px}
+.legacy .hud .hn i{font-style:normal;color:var(--t-drying)}
+.legacy .pricke.px path{fill:var(--t-watt)}
+.legacy .stage{position:relative;display:grid;grid-template-columns:220px 1fr;align-items:center;gap:24px;padding:34px 30px 30px;min-height:300px;
+  background:repeating-linear-gradient(0deg,rgba(143,185,243,.07) 0 1px,transparent 1px 32px),repeating-linear-gradient(90deg,rgba(143,185,243,.07) 0 1px,transparent 1px 32px),var(--t-sea)}
+.legacy .art{position:relative;height:230px;display:grid;place-items:end center}
+.legacy .art .pricke.big{position:relative;z-index:1;margin-bottom:34px}
+.legacy .flats{position:absolute;left:-30px;right:-6px;bottom:-30px;height:66px;background:var(--t-drying);
+  clip-path:polygon(0 40%,12% 40%,12% 25%,30% 25%,30% 10%,62% 10%,62% 25%,80% 25%,80% 45%,100% 45%,100% 100%,0 100%)}
+.legacy .say h2{font:400 23px/1.45 var(--t-pix);letter-spacing:0;color:var(--t-ink);text-wrap:balance}
+.legacy .say .ps{margin:18px 0 16px;font:400 13px/1 var(--t-pix);letter-spacing:.12em;color:var(--t-magenta)}
+.legacy .coin{display:inline-block;font:400 13px/1 var(--t-pix);letter-spacing:.04em;color:var(--t-abyss);background:var(--t-drying);padding:11px 16px;box-shadow:4px 4px 0 var(--t-band)}
+.legacy .players{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:18px 18px 20px;background:var(--t-deep);border-top:2px solid var(--t-band)}
+.legacy .pl{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;align-items:baseline;padding:12px 14px;border:2px solid var(--t-band);background:var(--t-abyss)}
+.legacy .pl b{font:400 16px/1 var(--t-pix);color:var(--t-magenta)}
+.legacy .pl+.pl b{color:var(--t-blue)}
+.legacy .pl span{font-size:13px;color:var(--t-ink)}
+.legacy .pl code{grid-column:1/-1;font-size:12.5px;color:var(--t-land);white-space:nowrap}
+@media (max-width:720px){
+  .prod{grid-template-columns:1fr;gap:26px;padding:26px var(--gut) 32px}
+  .prod .crumb{margin-bottom:14px}
+  .prod h1{font-size:32px}
+  .prod .badge{margin-top:12px}
+  .prod .sub{margin:14px 0 18px;font-size:15px;line-height:1.5}
+  .prod .acts .btn{height:42px;padding:0 16px;font-size:15px}
+  .prod .fence-note{display:none}
+  .legacy{font-size:12px}
+  .legacy .hud{gap:12px;padding:9px 12px;font-size:10.5px}
+  .legacy .hud .hn{display:none}
+  .legacy .stage{grid-template-columns:96px 1fr;gap:16px;padding:18px 16px 16px;min-height:0}
+  .legacy .art{height:130px}
+  .legacy .art .pricke.big{width:64px;height:64px;margin-bottom:28px}
+  .legacy .flats{left:-16px;bottom:-16px;height:44px}
+  .legacy .say h2{font-size:16px;line-height:1.4}
+  .legacy .say .ps{margin:12px 0 12px;font-size:11px}
+  .legacy .coin{font-size:11px;padding:9px 12px}
+  .legacy .players{grid-template-columns:1fr;gap:8px;padding:12px}
+  .legacy .pl{padding:9px 11px}
+  .legacy .pl code{font-size:11px}
+}

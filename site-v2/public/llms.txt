@@ -1,0 +1,13 @@
+# hail v0.2.0
+
+An open protocol, a command line and a set of agent skills for work that passes between people and agents. A hail is one plain-text record: who asks, what was checked, and who decides.
+
+- [hail](https://github.com/shoalmark/hail)
+- [hail-vectors](https://github.com/shoalmark/hail-vectors)
+- [hail-proofs](https://github.com/shoalmark/hail-proofs)
+- [hail-releases](https://github.com/shoalmark/hail-releases)
+- [skills v2.0.0](https://github.com/shoalmark/skills)
+- [shoalmark](https://shoalmark.tools/)
+- [Blog](https://shoalmark.tools/blog/)
+- [Products](https://shoalmark.tools/products/)
+- [Tracker documentation](https://tracker.shoalmark.tools/)
