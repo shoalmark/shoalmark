@@ -136,6 +136,28 @@ def mutations():
     yield 'background', 'relative', HOME, '<body ', '<body background="absent.png" '
     yield 'manifest', 'relative', HOME, '<html ', '<html manifest="absent.appcache" '
 
+    yield 'xlink', 'absolute', HOME, '</main>', (
+        '<svg><use xlink:href="https://invalid.example/s.svg#x"/></svg></main>')
+    yield 'style-attr', 'absolute', HOME, '</main>', (
+        '<div style="background:url(https://invalid.example/x.png)"></div></main>')
+    yield 'style-block', 'absolute', HOME, '</head>', (
+        '<style>@import url("https://invalid.example/x.css");</style></head>')
+    yield 'og-audio', 'absolute', HOME, '</head>', (
+        '<meta property="og:audio" content="https://invalid.example/a.mp3"></head>')
+    yield 'custom-address', 'absolute', HOME, '<body ', '<body data-note="see //invalid.example/" '
+    yield 'style-relative', 'relative local-style', error, '<body ', '<body style="background:url(absent.png)" '
+    yield 'quoted-import', 'relative', HOME, '</head>', '<style>@import "absent.css";</style></head>'
+    yield 'zero-width', 'forbidden-workbench', HOME, brief, brief + '<p>A work\u200bbench for your agents.</p>'
+    yield 'soft-hyphen', 'forbidden-workbench', HOME, brief, brief + '<p>A work&shy;bench for your agents.</p>'
+    yield 'word-joiner', 'forbidden-workbench', HOME, brief, brief + '<p>work&#x2060;bench</p>'
+    yield 'script-location', 'inline-script', HOME, '</body>', (
+        '<script>location.href="https://invalid.example/"</script></body>')
+    yield 'script-changed', 'inline-script', HOME, '<script>(function(){var r=', '<script>(function(){var s='
+    yield 'style-elsewhere', 'local-style', HOME, '</head>', '<style>p{color:red}</style></head>'
+    yield '404-extra-rule', 'local-style', error, '</style>', 'p{color:red}</style>'
+    paper = '<main class="paper"></main>'
+    yield '404-band-in-main', '404-head', error, section + paper, '<main>' + section + '</main>'
+
 
 def run(folder, *options):
     command = [sys.executable, '-I']
@@ -166,7 +188,8 @@ def main():
             path.write_text(source.replace(old, new, 1))
         result = run(folder, '--deploy') if name == 'video' else run(folder)
         target = 'public' if rule == 'inventory' else file
-        if result.returncode == 1 and f'FAIL {rule} {target}:' in result.stdout:
+        if result.returncode == 1 and all(f'FAIL {key} {target}:' in result.stdout
+                                          for key in rule.split()):
             print(f'ok break {name}: refused by {rule}')
             refused += 1
         else:

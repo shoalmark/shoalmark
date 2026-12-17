@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import html
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
 from html.parser import HTMLParser
@@ -52,6 +53,51 @@ def candidates(value):
         yield url.rstrip(',')
         if not url.endswith(','):
             value = value.partition(',')[2]
+
+
+ADDRESS = re.compile(r"""(?:[a-z][a-z0-9+.-]*:)?//[^\s"'<>()]+""", re.I)
+CSS_REFERENCE = re.compile(
+    r'''(?:\burl\s*\(\s*|@import\s*)(?:"([^"]*)"|'([^']*)')|\burl\s*\(\s*([^\s'")]+)''',
+    re.I,
+)
+INLINE_HASHES = {
+    '9423a9837bcabc48f84f722b499229615360ac1895ae823d7f978cc48f37fc0c',
+    '0b87b7480bafce262a926fbfeda81e99b931863e5b5c7f51ae863d71ae3e6d1e',
+    '9bb0677737ae4014afb3afa16b15f703c75282e5406a96661434f17fa2df3747',
+}
+ERROR_STYLE = (
+    '.notfound{min-height:100vh;display:flex;flex-direction:column}'
+    '.notfound main.paper{flex:1}'
+    '.bloghead .sub a{text-decoration:underline;text-underline-offset:3px}'
+)
+
+
+def css_references(text):
+    return [match[match.lastindex] for match in CSS_REFERENCE.finditer(text)]
+
+
+def local_content(name, page, check):
+    scripts = [hashlib.sha256((node.text or '').encode()).hexdigest()
+               for node in page.root.iter('script') if 'src' not in node.attrib]
+    unknown = set(scripts) - INLINE_HASHES
+    check('inline-script', name, not unknown, sorted(unknown))
+
+    styles = list(page.root.iter('style'))
+    for node in styles:
+        page.refs.extend(css_references(node.text or ''))
+    attributes = page.root.findall('.//*[@style]')
+    if name == ERROR:
+        head = page.root.find('.//head')
+        # Preserve whitespace separating selectors while ignoring formatting.
+        css = ' '.join((styles[0].text or '').split()) if styles else ''
+        css = re.sub(r'\s*([{}:;])\s*', r'\1', css)
+        valid = (len(styles) == 1 and not styles[0].attrib and css == ERROR_STYLE
+                 and head is not None and styles[0] in head
+                 and any(page.starts[link] < page.starts[styles[0]] for link in head.findall('link')
+                         if link.get('href') == '/css/site3.css'))
+    else:
+        valid = not styles
+    check('local-style', name, valid and not attributes, 'unexpected or missing page styles')
 
 
 class Page(HTMLParser):
@@ -129,6 +175,11 @@ class Page(HTMLParser):
             self.links.append(a)
             if not in_head:
                 self.outside_head.append(a.get('href'))
+        for key, value in attrs:
+            if value:
+                self.refs.extend(ADDRESS.findall(value))
+                if key == 'style':
+                    self.refs.extend(css_references(value))
         for key in ('href', 'src', 'poster', 'action', 'formaction', 'cite', 'background', 'manifest'):
             if key in a:
                 self.refs.append(a[key])
@@ -297,12 +348,15 @@ def wiring(name, page, files, check):
         check('agent-guide', 'llms.txt', paragraph and files.get('llms.txt') == expected.encode(),
               'title, answer or links differ')
     if name == ERROR:
-        section = page.root.find('.//body[@class="site blog"]/main/section[@class="bloghead"]')
-        box = section.find('div[@class="bw"]') if section is not None else None
-        valid = (box is not None and [n.tag for n in box] == ['p', 'h1', 'p']
-                 and box[0].get('class') == 'eyebrow' and box[0].text == 'shoalmark.tools'
-                 and box[1].text == 'Not found.' and box[2].get('class') == 'sub'
-                 and [a.get('href') for a in box[2].findall('a')] == ['/', '/blog/'])
+        body = page.root.find('.//body')
+        children = [node for node in body if node.tag != 'script'] if body is not None else []
+        band = ('<section class="bloghead"><div class="bw"><p class="eyebrow">shoalmark.tools</p>'
+                '<h1>Not found.</h1><p class="sub">Go to the <a href="/">home page</a> or read '
+                'the <a href="/blog/">blog</a>.</p></div></section>')
+        valid = (body is not None and body.get('class') == 'site blog notfound'
+                 and [node.tag for node in children] == ['header', 'section', 'main', 'footer']
+                 and page.raw(children[1]) == band
+                 and page.raw(children[2]) == '<main class="paper"></main>')
         check('404-head', name, valid, 'missing heading or navigation')
         check('404-title', name, page.root.findtext('.//head/title') == 'Not found · shoalmark',
               'wrong title')
@@ -508,12 +562,15 @@ def main():
             text = pages[name].outside_legacy_zone(check)
         versions = [text.lower()]
         if name in pages:
-            versions.append(html.unescape(text).lower())
+            decoded = html.unescape(text).lower()
+            versions.append(decoded)
+            versions.append(''.join(c for c in decoded if unicodedata.category(c) != 'Cf'))
         for token in ('German Bight', 'wreck', 'workbench', 'preview.png', 'hreflang'):
             counts = [version.count(token.lower()) for version in versions]
             check('forbidden-' + token.replace(' ', '-'), name, not any(counts), counts)
         if name in pages:
             page = pages[name]
+            local_content(name, page, check)
             refresh = any(meta.get('http-equiv', '').strip().lower() == 'refresh'
                           for meta in page.root.iter('meta'))
             check('refresh', name, not refresh, 'refresh directive')
@@ -532,7 +589,7 @@ def main():
             if name == 'blog/hail-2.md':
                 check('older-link', name, refs.count('hail-1.html') == 1, 'missing older post')
         elif suffix == '.css':
-            references(name, re.findall(r"""url\(['"]?([^'")]+)""", source), files, pages, check)
+            references(name, css_references(source), files, pages, check)
     check('inventory', 'public', actual_files == inventory, sorted(actual_files ^ inventory))
     manifests(files, article.value('og:description'), check)
     print(f'check_site: {total} checks, {failed} failed')
