@@ -100,6 +100,16 @@ def local_content(name, page, check):
     check('local-style', name, valid and not attributes, 'unexpected or missing page styles')
 
 
+SVG_ANIMATION = {'set', 'animate', 'animatemotion', 'animatetransform', 'discard'}
+
+
+def as_read(text):
+    normalized = unicodedata.normalize('NFKC', text)
+    visible = ''.join(c for c in normalized if unicodedata.category(c) not in ('Cf', 'Mn', 'Me')
+                      and c not in '\u115f\u1160\u3164\uffa0')
+    return ' '.join(visible.split()).lower()
+
+
 class Page(HTMLParser):
     """Keep element ancestry for wiring and source offsets for byte comparisons."""
 
@@ -119,6 +129,7 @@ class Page(HTMLParser):
         self.refs = []
         self.theme_colors = []
         self.text_parts = []
+        self.handlers = []
         self.feed(source)
         self.close()
 
@@ -140,11 +151,6 @@ class Page(HTMLParser):
         # Keep document order, including text after an inline element or comment.
         if node.tag not in ('script', 'style'):
             self.text_parts.append(data)
-
-    def reader_text(self):
-        text = unicodedata.normalize('NFKC', ''.join(self.text_parts))
-        return ''.join(c for c in text if unicodedata.category(c) not in ('Cf', 'Mn', 'Me')
-                       and c not in '\u115f\u1160\u3164\uffa0').lower()
 
     def handle_endtag(self, tag):
         if tag in VOID:
@@ -184,8 +190,15 @@ class Page(HTMLParser):
             self.links.append(a)
             if not in_head:
                 self.outside_head.append(a.get('href'))
+        if tag in SVG_ANIMATION:
+            self.handlers.append(tag)
         for key, value in attrs:
+            if key.startswith('on') or key == 'srcdoc':
+                self.handlers.append(key)
             if value:
+                compact = re.sub(r'[\x00-\x20]', '', value).lower()
+                if 'javascript:' in compact or 'vbscript:' in compact:
+                    self.handlers.append(f'script URL in {key}')
                 self.refs.extend(ADDRESS.findall(value))
                 if key == 'style':
                     self.refs.extend(css_references(value))
@@ -575,17 +588,18 @@ def main():
             decoded = html.unescape(text).lower()
             versions.append(decoded)
             versions.append(''.join(c for c in decoded if unicodedata.category(c) != 'Cf'))
-            # Only Products can have an exempt span. Keep the original tree for attribute checks.
+            # Only the token checks exclude the verified Products zone.
             reader = Page(text) if name == PRODUCTS else pages[name]
-            versions.append(reader.reader_text())
+            versions.append(as_read(''.join(reader.text_parts)))
+            # Separate values so a token cannot straddle two unrelated attributes.
+            versions.append('\n'.join(as_read(value) for node in reader.root.iter()
+                                      for value in node.attrib.values()))
         for token in ('German Bight', 'wreck', 'workbench', 'preview.png', 'hreflang'):
             counts = [version.count(token.lower()) for version in versions]
             check('forbidden-' + token.replace(' ', '-'), name, not any(counts), counts)
         if name in pages:
             page = pages[name]
-            handlers = [key for node in page.root.iter() for key in node.attrib
-                        if key.startswith('on') or key == 'srcdoc']
-            check('event-handler', name, not handlers, handlers)
+            check('event-handler', name, not page.handlers, page.handlers)
             local_content(name, page, check)
             refresh = any(meta.get('http-equiv', '').strip().lower() == 'refresh'
                           for meta in page.root.iter('meta'))

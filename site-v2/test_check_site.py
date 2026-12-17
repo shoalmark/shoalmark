@@ -178,6 +178,30 @@ def mutations():
     yield 'xlink-relative', 'relative', HOME, '</main>', (
         '<svg><use xlink:href="absent.svg#x"/></svg></main>')
 
+    yield 'wrap-space', 'forbidden-German-Bight', HOME, brief, brief + '<p>Off the German\n  Bight.</p>'
+    yield 'span-newline', 'forbidden-German-Bight', HOME, brief, (
+        brief + '<p><span>German</span>\n<span>Bight</span></p>')
+    yield 'alt-fullwidth', 'forbidden-workbench', HOME, brief, (
+        brief + '<p><img src="/favicon.ico" alt="ｗｏｒｋｂｅｎｃｈ"></p>')
+    yield 'value-cgj', 'forbidden-workbench', HOME, brief, (
+        brief + '<p><input type="button" value="work\u034fbench"></p>')
+    yield 'attribute-space', 'forbidden-German-Bight', HOME, brief, (
+        brief + '<p aria-label="German&#9;  Bight"></p>')
+    for name, markup in [
+        ('svg-set-js', '<svg><a href="/"><set attributeName="href" '
+                       'to="javascript:location=\'https:\\/\\/invalid.example/\'"/><text>x</text></a></svg>'),
+        ('svg-animate-js', '<svg><a href="/"><animate attributeName="href" '
+                           'values="javascript:location=1"/><text>x</text></a></svg>'),
+        ('data-js', '<div data-x="JavaScript:1"></div>'),
+        ('data-vbs', '<div data-x="prefix;VB&#9;ScRiPt :1"></div>'),
+        ('animate-plain', '<svg><animate attributeName="x" to="1"/></svg>'),
+        ('set-plain', '<svg><set attributeName="x" to="1"/></svg>'),
+        ('motion', '<svg><animateMotion/></svg>'),
+        ('transform', '<svg><animateTransform/></svg>'),
+        ('discard', '<svg><discard/></svg>'),
+    ]:
+        yield name, 'event-handler', HOME, '</main>', markup + '</main>'
+
 
 def run(folder, *options):
     command = [sys.executable, '-I']
