@@ -202,6 +202,54 @@ def mutations():
     ]:
         yield name, 'event-handler', HOME, '</main>', markup + '</main>'
 
+    yield 'base', 'base', HOME, '</head>', '<base href="/blog/"></head>'
+    yield 'base-root-post', 'base', POST, '</head>', '<base href="/"></head>'
+    yield 'base-absolute', 'base', HOME, '</head>', '<base href="https://shoalmark.tools/blog/"></head>'
+    yield 'deep', '404-root', error, 'href="/index.html"', 'href="index.html"'
+    yield 'deep-nav', '404-root', error, 'href="/products/index.html"', 'href="products/index.html"'
+    yield 'deep-up-nav', '404-root', error, 'href="/blog/index.html"', 'href="../blog/index.html"'
+    yield 'deep-install', '404-root', error, 'href="/index.html#install"', 'href="index.html#install"'
+    yield 'deep-image', '404-root', error, '</header>', '<img srcset="favicon.ico 2x"></header>'
+    yield 'orphan', '404-head', error, '</header>', '</header>Draft'
+    marker = '**TL;DR:**'
+    for name, rule, insertion in [
+        ('rawmedia', 'relative', '<video src="missing.mp4"></video>'),
+        ('raw-poster', 'relative', '<video poster="missing.png"></video>'),
+        ('raw-audio', 'relative', '<audio src="missing.mp3"></audio>'),
+        ('raw-img', 'relative', '<img src="missing.png">'),
+        ('raw-source', 'relative', '<source srcset="../assets/og-card.png 1x, absent.png 2x">'),
+        ('raw-css', 'relative', '<style>img{background:url(absent.png)}</style>'),
+        ('titleurl', 'absolute', '[more](index.html "https://invalid.example/")'),
+        ('wrap', 'forbidden-German-Bight', 'German  Bight'),
+        ('md-wrap', 'forbidden-German-Bight', 'German\nBight'),
+        ('md-wrap-indent', 'forbidden-German-Bight', '> German\n>   Bight'),
+        ('md-entity', 'forbidden-workbench', 'work&shy;bench'),
+    ]:
+        yield name, rule, MD, marker, insertion + '\n\n' + marker
+
+
+def controls():
+    yield 'srcpair', HOME, '<img ', (
+        '<img srcset="https://shoalmark.tools/favicon.ico, /assets/og-card.png 2x" ')
+    yield 'title-period', HOME, '</main>', '<p title="See https://shoalmark.tools/products/.">x</p></main>'
+    marker = '**TL;DR:**'
+    yield 'md-image-ok', MD, marker, '![x](../assets/og-card.png)\n\n' + marker
+    yield 'raw-ok', MD, marker, '<img src="../assets/og-card.png" alt="">\n\n' + marker
+    yield 'ping-empty', HOME, '<a ', '<a ping '
+
+
+def changed_copy(scratch, label, file, old, new):
+    folder = shutil.copytree(PUBLIC, scratch / label)
+    path = folder / file
+    source = path.read_text() if path.exists() else ''
+    if old not in source:
+        raise ValueError(label)
+    if new is None:
+        path.rename(scratch / 'omitted.txt')
+    else:
+        path.write_text(source.replace(old, new, 1))
+    return folder
+
 
 def run(folder, *options):
     command = [sys.executable, '-I']
@@ -221,15 +269,7 @@ def main():
     print(result.stdout.splitlines()[-1])
     refused = 0
     for count, (name, rule, file, old, new) in enumerate(mutations(), 1):
-        folder = shutil.copytree(PUBLIC, scratch / str(count))
-        path = folder / file
-        source = path.read_text() if path.exists() else ''
-        if old not in source:
-            raise ValueError(name)
-        if new is None:
-            path.rename(scratch / 'omitted.txt')
-        else:
-            path.write_text(source.replace(old, new, 1))
+        folder = changed_copy(scratch, str(count), file, old, new)
         result = run(folder, '--deploy') if name == 'video' else run(folder)
         target = 'public' if rule == 'inventory' else file
         if result.returncode == 1 and all(f'FAIL {key} {target}:' in result.stdout
@@ -246,8 +286,16 @@ def main():
         refused += 1
     else:
         print('MISS break deploy')
-    print(f'test_check_site: {count + 1} breaks, {refused} refused')
-    return int(refused != count + 1)
+    passed = 0
+    for total, (name, file, old, new) in enumerate(controls(), 1):
+        result = run(changed_copy(scratch, name, file, old, new))
+        if result.returncode == 0 and result.stdout.endswith(' checks, 0 failed\n'):
+            print(f'ok control {name}')
+            passed += 1
+        else:
+            print(f'MISS control {name}')
+    print(f'test_check_site: {count + 1} breaks, {refused} refused; {total} controls, {passed} passed')
+    return int(refused != count + 1 or passed != total)
 
 
 if __name__ == '__main__':

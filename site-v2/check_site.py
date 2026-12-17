@@ -55,6 +55,9 @@ def candidates(value):
             value = value.partition(',')[2]
 
 
+URL_ATTRIBUTES = {'href', 'xlink:href', 'src', 'poster', 'action', 'formaction',
+                  'cite', 'background', 'manifest'}
+TRAILING = '.,;:!?)'
 ADDRESS = re.compile(r"""(?:[a-z][a-z0-9+.-]*:)?//[^\s"'<>()]+""", re.I)
 CSS_REFERENCE = re.compile(
     r'''(?:\burl\s*\(\s*|@import\s*)(?:"([^"]*)"|'([^']*)')|\burl\s*\(\s*([^\s'")]+)''',
@@ -83,8 +86,6 @@ def local_content(name, page, check):
     check('inline-script', name, not unknown, sorted(unknown))
 
     styles = list(page.root.iter('style'))
-    for node in styles:
-        page.refs.extend(css_references(node.text or ''))
     attributes = page.root.findall('.//*[@style]')
     if name == ERROR:
         head = page.root.find('.//head')
@@ -132,6 +133,8 @@ class Page(HTMLParser):
         self.handlers = []
         self.feed(source)
         self.close()
+        for node in self.root.iter('style'):
+            self.refs.extend(css_references(node.text or ''))
 
     def source_offset(self):
         line, column = self.getpos()
@@ -199,19 +202,17 @@ class Page(HTMLParser):
                 compact = re.sub(r'[\x00-\x20]', '', value).lower()
                 if 'javascript:' in compact or 'vbscript:' in compact:
                     self.handlers.append(f'script URL in {key}')
-                self.refs.extend(ADDRESS.findall(value))
+            value = value or ''
+            if key in URL_ATTRIBUTES or (tag == 'object' and key == 'data'):
+                self.refs.append(value)
+            elif key == 'ping':
+                self.refs.extend(value.split())
+            elif key in ('srcset', 'imagesrcset'):
+                self.refs.extend(candidates(value))
+            else:
+                self.refs.extend(url.rstrip(TRAILING) for url in ADDRESS.findall(value))
                 if key == 'style':
                     self.refs.extend(css_references(value))
-        for key in ('href', 'xlink:href', 'src', 'poster', 'action', 'formaction',
-                    'cite', 'background', 'manifest'):
-            if key in a:
-                self.refs.append(a[key])
-        if tag == 'object' and 'data' in a:
-            self.refs.append(a['data'])
-        self.refs.extend(a.get('ping', '').split())
-        for key in ('srcset', 'imagesrcset'):
-            if key in a:
-                self.refs.extend(candidates(a[key]))
 
     def value(self, key):
         values = self.meta.get(key, [])
@@ -377,6 +378,8 @@ def wiring(name, page, files, check):
                 '<h1>Not found.</h1><p class="sub">Go to the <a href="/">home page</a> or read '
                 'the <a href="/blog/">blog</a>.</p></div></section>')
         valid = (body is not None and body.get('class') == 'site blog notfound'
+                 # handle_data appends child tails to the parent text.
+                 and not (body.text or '').strip()
                  and [node.tag for node in children] == ['header', 'section', 'main', 'footer']
                  and page.raw(children[1]) == band
                  and page.raw(children[2]) == '<main class="paper"></main>')
@@ -388,15 +391,39 @@ def wiring(name, page, files, check):
               not any('products.css' in ref for ref in page.refs), styles)
 
 
+class MarkdownHTML(Page):
+    """Collect HTML references and mask parsed tags before scanning Markdown prose."""
+
+    def __init__(self, source):
+        self.prose = list(source)
+        super().__init__(source)
+
+    def handle_starttag(self, tag, attrs):
+        raw = self.get_starttag_text()
+        # Leave autolinks and angle-bracketed link destinations to Markdown.
+        start = self.source_offset()
+        if (re.fullmatch(r'<[a-zA-Z][\w+.-]*:[^<>\s]+>', raw)
+                or re.search(r'\](?:\(|:)\s*\Z', self.source[:start])):
+            return
+        super().handle_starttag(tag, attrs)
+        self.prose[start:start + len(raw)] = ' ' * len(raw)
+
+
 def text_links(source, name, check):
     """Accept the site's Markdown subset and flag unparsed link syntax."""
     refs = []
+    if name.endswith('.md'):
+        raw = MarkdownHTML(source)
+        check('base', name, raw.root.find('.//base') is None, 'base element')
+        refs.extend(raw.refs)
+        source = ''.join(raw.prose)
 
     def collect(match):
         refs.append(match[1].strip('<>'))
-        return ''
+        # A quoted title is prose, so keep it for the bare URL scan.
+        return match[2] if match.lastindex == 2 else ' '
 
-    target = r'(<[^<>\n]+>|[^\s()<>]+)(?:\s+"[^"]*")?'
+    target = r'(<[^<>\n]+>|[^\s()<>]+)(?:\s+"([^"]*)")?'
     rest = re.sub(r'\]\(\s*' + target + r'\s*\)', collect, source)
     rest = re.sub(r'(?m)^\s*\[[^\]\n]+\]:\s*' + target + r'[ \t]*$', collect, rest)
     rest = re.sub(r'<([a-zA-Z][\w+.-]*:[^<>\s]+)>', collect, rest)
@@ -407,7 +434,7 @@ def text_links(source, name, check):
 
 
 def collect_url(match, refs):
-    refs.append(match[0].rstrip('.,;:!?'))
+    refs.append(match[0].rstrip(TRAILING))
     return ''
 
 
@@ -440,6 +467,10 @@ def references(name, refs, files, pages, check):
             ids = [n.get('id') for n in pages[target].root.iter()] if target in pages else []
             if ids.count(unquote(url.fragment)) != 1:
                 fragments.append(ref)
+    if name == ERROR:
+        wrong = [ref for ref in refs if not (ref.startswith('/') and not ref.startswith('//'))
+                 and ref not in EXTERNAL and not ref.startswith(BASE)]
+        check('404-root', name, not wrong and not other, wrong or other)
     check('placeholder', name, '#' not in refs, 'bare #')
     check('relative', name, not missing, missing)
     check('absolute', name, not other, other)
@@ -594,11 +625,17 @@ def main():
             # Separate values so a token cannot straddle two unrelated attributes.
             versions.append('\n'.join(as_read(value) for node in reader.root.iter()
                                       for value in node.attrib.values()))
+        elif suffix == '.md':
+            unquoted = re.sub(r'(?m)^[ \t]*(?:>[ \t]*)+', '', text)
+            versions.append(as_read(html.unescape(unquoted)))
+        elif suffix == '.txt':
+            versions.append(as_read(text))
         for token in ('German Bight', 'wreck', 'workbench', 'preview.png', 'hreflang'):
             counts = [version.count(token.lower()) for version in versions]
             check('forbidden-' + token.replace(' ', '-'), name, not any(counts), counts)
         if name in pages:
             page = pages[name]
+            check('base', name, page.root.find('.//base') is None, 'base element')
             check('event-handler', name, not page.handlers, page.handlers)
             local_content(name, page, check)
             refresh = any(meta.get('http-equiv', '').strip().lower() == 'refresh'
