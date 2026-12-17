@@ -119,6 +119,23 @@ def mutations():
         '<link rel="stylesheet" href="/css/products.css"></head>')
     yield '404-title', '404-title', error, 'Not found · shoalmark', 'Not found.'
 
+    brief = '<h2>In brief</h2>'
+    yield 'entity', 'forbidden-workbench', HOME, brief, brief + '<p>A work&#98;ench for your agents.</p>'
+    yield 'entity-hex', 'forbidden-workbench', HOME, brief, brief + '<p>wor&#x6B;bench</p>'
+    yield 'refresh', 'refresh', HOME, '</head>', (
+        '<meta http-equiv="refresh" content="0;url=https://invalid.example/"></head>')
+    yield 'refresh-local', 'refresh', HOME, '</head>', (
+        '<meta http-equiv="refresh" content="0;url=/"></head>')
+    yield 'form', 'absolute', HOME, '</main>', (
+        '<form action="https://invalid.example/"></form></main>')
+    yield 'formaction', 'absolute', HOME, '<button ', '<button formaction="https://invalid.example/" '
+    yield 'object-data', 'relative', HOME, '</main>', '<object data="absent.svg"></object></main>'
+    yield 'ping', 'absolute', HOME, '<a ', '<a ping="https://invalid.example/" '
+    yield 'ping-list', 'relative', HOME, '<a ', '<a ping="/ absent.html" '
+    yield 'cite', 'absolute', HOME, '<blockquote ', '<blockquote cite="https://invalid.example/" '
+    yield 'background', 'relative', HOME, '<body ', '<body background="absent.png" '
+    yield 'manifest', 'relative', HOME, '<html ', '<html manifest="absent.appcache" '
+
 
 def run(folder, *options):
     command = [sys.executable, '-I']

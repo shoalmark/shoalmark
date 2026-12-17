@@ -1,6 +1,7 @@
 """Check the served tree against the site and deployment contracts."""
 import argparse
 import hashlib
+import html
 import re
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
@@ -128,9 +129,12 @@ class Page(HTMLParser):
             self.links.append(a)
             if not in_head:
                 self.outside_head.append(a.get('href'))
-        for key in ('href', 'src', 'poster'):
+        for key in ('href', 'src', 'poster', 'action', 'formaction', 'cite', 'background', 'manifest'):
             if key in a:
                 self.refs.append(a[key])
+        if tag == 'object' and 'data' in a:
+            self.refs.append(a['data'])
+        self.refs.extend(a.get('ping', '').split())
         for key in ('srcset', 'imagesrcset'):
             if key in a:
                 self.refs.extend(candidates(a[key]))
@@ -502,11 +506,17 @@ def main():
         text = source
         if name == PRODUCTS:
             text = pages[name].outside_legacy_zone(check)
+        versions = [text.lower()]
+        if name in pages:
+            versions.append(html.unescape(text).lower())
         for token in ('German Bight', 'wreck', 'workbench', 'preview.png', 'hreflang'):
-            count = text.lower().count(token.lower())
-            check('forbidden-' + token.replace(' ', '-'), name, count == 0, count)
+            counts = [version.count(token.lower()) for version in versions]
+            check('forbidden-' + token.replace(' ', '-'), name, not any(counts), counts)
         if name in pages:
             page = pages[name]
+            refresh = any(meta.get('http-equiv', '').strip().lower() == 'refresh'
+                          for meta in page.root.iter('meta'))
+            check('refresh', name, not refresh, 'refresh directive')
             check('theme-color', name, '#0d1720' not in page.theme_colors, page.theme_colors)
             head(name, page, source, check)
             local = references(name, page.refs, files, pages, check)
