@@ -118,6 +118,7 @@ class Page(HTMLParser):
         self.links = []
         self.refs = []
         self.theme_colors = []
+        self.text_parts = []
         self.feed(source)
         self.close()
 
@@ -136,6 +137,14 @@ class Page(HTMLParser):
     def handle_data(self, data):
         node = self.stack[-1]
         node.text = (node.text or '') + data
+        # Keep document order, including text after an inline element or comment.
+        if node.tag not in ('script', 'style'):
+            self.text_parts.append(data)
+
+    def reader_text(self):
+        text = unicodedata.normalize('NFKC', ''.join(self.text_parts))
+        return ''.join(c for c in text if unicodedata.category(c) not in ('Cf', 'Mn', 'Me')
+                       and c not in '\u115f\u1160\u3164\uffa0').lower()
 
     def handle_endtag(self, tag):
         if tag in VOID:
@@ -180,7 +189,8 @@ class Page(HTMLParser):
                 self.refs.extend(ADDRESS.findall(value))
                 if key == 'style':
                     self.refs.extend(css_references(value))
-        for key in ('href', 'src', 'poster', 'action', 'formaction', 'cite', 'background', 'manifest'):
+        for key in ('href', 'xlink:href', 'src', 'poster', 'action', 'formaction',
+                    'cite', 'background', 'manifest'):
             if key in a:
                 self.refs.append(a[key])
         if tag == 'object' and 'data' in a:
@@ -565,11 +575,17 @@ def main():
             decoded = html.unescape(text).lower()
             versions.append(decoded)
             versions.append(''.join(c for c in decoded if unicodedata.category(c) != 'Cf'))
+            # Only Products can have an exempt span. Keep the original tree for attribute checks.
+            reader = Page(text) if name == PRODUCTS else pages[name]
+            versions.append(reader.reader_text())
         for token in ('German Bight', 'wreck', 'workbench', 'preview.png', 'hreflang'):
             counts = [version.count(token.lower()) for version in versions]
             check('forbidden-' + token.replace(' ', '-'), name, not any(counts), counts)
         if name in pages:
             page = pages[name]
+            handlers = [key for node in page.root.iter() for key in node.attrib
+                        if key.startswith('on') or key == 'srcdoc']
+            check('event-handler', name, not handlers, handlers)
             local_content(name, page, check)
             refresh = any(meta.get('http-equiv', '').strip().lower() == 'refresh'
                           for meta in page.root.iter('meta'))

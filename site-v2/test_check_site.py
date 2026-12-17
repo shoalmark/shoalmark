@@ -158,6 +158,26 @@ def mutations():
     paper = '<main class="paper"></main>'
     yield '404-band-in-main', '404-head', error, section + paper, '<main>' + section + '</main>'
 
+    for name, word in [
+        ('tag-split', 'work<span></span>bench'),
+        ('comment-split', 'work<!-- -->bench'),
+        ('cgj', 'work\u034fbench'),
+        ('fullwidth', 'ｗｏｒｋｂｅｎｃｈ'),
+        ('wbr-split', 'work<wbr>bench'),
+        ('enclosing-mark', 'work\u20ddbench'),
+        ('fillers', 'work\u115f\u1160\u3164\uffa0bench'),
+    ]:
+        yield name, 'forbidden-workbench', HOME, brief, brief + f'<p>A {word} for your agents.</p>'
+    yield 'onload-escaped', 'event-handler', HOME, '</main>', (
+        '<img src="/favicon.ico" alt="" onload="location=\'https:\\/\\/invalid.example/\'"></main>')
+    yield 'onclick-atob', 'event-handler', HOME, '</main>', (
+        '<a href="/" onclick="location=atob(\'aHR0cHM6Ly9pbnZhbGlkLmV4YW1wbGUv\')">x</a></main>')
+    yield 'srcdoc', 'event-handler', HOME, '</main>', (
+        '<iframe srcdoc="&lt;script&gt;top.location=\'https:\\/\\/invalid.example/\'&lt;/script&gt;"></iframe></main>')
+    yield 'empty-handler', 'event-handler', HOME, '<button ', '<button OnFocus '
+    yield 'xlink-relative', 'relative', HOME, '</main>', (
+        '<svg><use xlink:href="absent.svg#x"/></svg></main>')
+
 
 def run(folder, *options):
     command = [sys.executable, '-I']
