@@ -1,0 +1,23 @@
+// Separate Worker for the new site. Keep domains in the dashboard so a
+// deploy leaves them alone. Omit routes, custom domains and account here.
+{
+  "name": "shoalmark-site",
+  "main": "worker.js",
+  // Keep the runtime behaviour of the existing docs Worker.
+  "compatibility_date": "2026-08-01",
+  // Serve only on the configured domains.
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    // Bind only the served tree, keeping scripts and configuration private.
+    "directory": "public",
+    "binding": "ASSETS",
+    // Serve files at their exact paths. Send misses to the Worker so that
+    // tracker links, folder indexes and the custom 404 work on navigation.
+    "html_handling": "none",
+    "not_found_handling": "none",
+    // Let the Worker answer byte ranges for both kinds of video before
+    // the asset layer can return the entire file to the player.
+    "run_worker_first": ["/blog/*/*.mp4", "/assets/film/*.mp4"]
+  }
+}
