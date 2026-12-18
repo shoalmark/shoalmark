@@ -212,6 +212,27 @@ def mutations():
     yield 'deep-image', '404-root', error, '</header>', '<img srcset="favicon.ico 2x"></header>'
     yield 'orphan', '404-head', error, '</header>', '</header>Draft'
     marker = '**TL;DR:**'
+    for name, insertion in [
+        ('10-list', '- ```html\n  <b>sample</b>\n  ```\n\n<video src="lost.mp4"></video>'),
+        ('10-ordered', '1. ~~~sh\n   echo ok\n   ~~~\n\n<audio src="lost.mp3"></audio>'),
+        ('20-quote-end', '> ```html\n> sample\n\n<video src="lost.mp4"></video>'),
+        ('21-indent', '    <textarea>\n<video src="lost.mp4"></video>'),
+        ('21-inline', '```<b>example</b>```\n\n<video src="lost.mp4"></video>'),
+        ('23-indent', '    <audio src="lost.mp3"></audio>'),
+        ('23-list', '- ~~~html\n  <audio src="lost.mp3"></audio>\n  ~~~'),
+        ('23-quote', '> - ```html\n>   <video src="lost.mp4"></video>\n>   ```'),
+        ('fence-unclosed', '```html\n<video src="clip.mp4"></video>'),
+        ('tilde-fence', '> ~~~html\n> <audio src="example.mp3"></audio>\n> ~~~'),
+        ('indent-then-live', '    Use <style> here\n<video src="lost.mp4"></video>'),
+        ('tab-code', '\tcode'),
+        ('indented-fence', '  ~~~html\nsample\n  ~~~'),
+    ]:
+        yield name, 'md-subset', MD, marker, insertion + '\n\n' + marker
+    for name, tag in [
+        ('textarea-markup', '<textarea><img src="lost.png" alt=""></textarea>'),
+        ('iframe-markup', '<iframe title="x" src="/"><img src="lost.png" alt=""></iframe>'),
+    ]:
+        yield name, 'relative', HOME, '</main>', tag + '</main>'
     for name, rule, insertion in [
         ('quoted', 'relative', '> <video\n>   src="lost.mp4" controls></video>'),
         ('quoted-img', 'relative', '> <img\n> src="lost.png" alt="Photo">'),
@@ -247,6 +268,8 @@ def mutations():
         yield name, rule, HOME, '</head>', (
             f'<meta property="og:image:secure_url" content="{address}"></head>')
     for name, rule, tag in [
+        ('10-subdir', 'relative', '<meta itemprop="image" content="assets/missing.png">'),
+        ('meta-subdir', 'relative', '<meta name="thumbnail" content="img/lost.webp">'),
         ('ms-tile', 'relative', '<meta name="msapplication-TileImage" content="/mstile-144x144.png">'),
         ('ms-config', 'relative', '<meta name="msapplication-config" content="/browserconfig.xml">'),
         ('itemprop-image', 'relative', '<meta itemprop="image" content="/assets/missing.png">'),
@@ -269,15 +292,22 @@ def controls():
     yield 'md-image-ok', MD, marker, '![x](../assets/og-card.png)\n\n' + marker
     yield 'raw-ok', MD, marker, '<img src="../assets/og-card.png" alt="">\n\n' + marker
     for name, insertion in [
+        ('list-continued-ok', '- A step\n  continued here.'),
+        ('fence-top-ok', '```html\n<video src="clip.mp4"></video>\n```'),
         ('md-codespan', 'Write `<img src="diagram.png">` in a page.'),
         ('md-fence', '```html\n<video src="clip.mp4"></video>\n```'),
         ('escape', r'Show \<video src="sample.mp4"> here.'),
         ('span-video', 'Use `<video src="demo.mp4">` here.'),
         ('quoted-ok', '> <img\n> src="../assets/og-card.png" alt="">'),
         ('double-span', 'Use `` ` <img src="example.png"> `` here.'),
-        ('tilde-fence', '> ~~~html\n> <audio src="example.mp3"></audio>\n> ~~~'),
     ]:
         yield name, MD, marker, insertion + '\n\n' + marker
+    for name, tag in [
+        ('meta-ratio-ok', '<meta name="x-ratio" content="16/9">'),
+        ('meta-mime-ok', '<meta name="x-type" content="text/html">'),
+        ('meta-subdir-ok', '<meta itemprop="image" content="assets/og-card.png">'),
+    ]:
+        yield name, HOME, '</head>', tag + '</head>'
     yield 'meta-prose-ok', HOME, '</head>', (
         '<meta name="keywords" content="See /products/ for the tracker."></head>')
     yield 'meta-ok', HOME, '</head>', (

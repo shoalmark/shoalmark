@@ -63,6 +63,7 @@ URL_METADATA = {
       for suffix in ('', ':url', ':secure_url')),
 }
 META_ADDRESS = re.compile(r'(?:\.{0,2}/|[a-z][a-z0-9+.-]*://)\S*', re.I)
+META_FILE = re.compile(r'(?![a-zA-Z][a-zA-Z0-9+.-]*:)\S+/[^\s/]*\.[A-Za-z][A-Za-z0-9]{0,7}')
 WHOLE_ADDRESS = re.compile(r'(?:[a-z][a-z0-9+.-]*:)?//\S+', re.I)
 TRAILING = '.,;:!?)"\'”’»'
 ADDRESS = re.compile(r"""(?:[a-z][a-z0-9+.-]*:)?//[^\s"'<>()]+""", re.I)
@@ -120,6 +121,10 @@ def as_read(text):
 
 class Page(HTMLParser):
     """Keep element ancestry for wiring and source offsets for byte comparisons."""
+
+    # Keep raw text identical across HTMLParser versions, including MarkdownHTML.
+    CDATA_CONTENT_ELEMENTS = ('script', 'style')
+    RCDATA_CONTENT_ELEMENTS = ()
 
     def __init__(self, source):
         super().__init__()
@@ -214,7 +219,8 @@ class Page(HTMLParser):
             if key in URL_ATTRIBUTES or (tag == 'object' and key == 'data'):
                 self.refs.append(value)
             elif (tag == 'meta' and key == 'content'
-                  and (metadata_url or META_ADDRESS.fullmatch(value.strip()))):
+                  and (metadata_url or META_ADDRESS.fullmatch(value.strip())
+                       or META_FILE.fullmatch(value.strip()))):
                 self.refs.append(value.strip())
             elif key == 'ping':
                 self.refs.extend(value.split())
@@ -408,26 +414,47 @@ def unquote_markdown(text):
     return re.sub(r'(?m)^[ \t]*(?:>[ \t]*)+', '', text)
 
 
+FENCE = re.compile(r'(~{3,}|`{3,})(.*)')
+CONTAINER = re.compile(r'(?:>|(?:[-*+]|\d+[.)])[ \t]+)[ \t]*')
+
+
+def markdown_lines(text):
+    """Validate before removing containers. Yield prose and its aligned HTML mask."""
+    fence = None
+    for number, line in enumerate(text.splitlines(keepends=True), 1):
+        content = line.rstrip('\r\n')
+        if fence:
+            if fence.fullmatch(content):
+                fence = None
+            elif content.startswith(run):
+                # An info string here can hide a missing closer before the next block.
+                raise ValueError(f'line {number}: ambiguous fence inside code')
+        else:
+            body = content.lstrip(' \t')
+            while marker := CONTAINER.match(body):
+                body = body[marker.end():]
+            opener = FENCE.fullmatch(body)
+            if opener:
+                if body != content or '`' in opener[2]:
+                    raise ValueError(f'line {number}: unsupported fence')
+                run = opener[1]
+                fence = re.compile(run[0] + '{' + str(len(run)) + r',}[ \t]*')
+            else:
+                # List continuations in this subset use fewer than four columns.
+                if content.strip() and re.match(r' {4}| {0,3}\t', content):
+                    raise ValueError(f'line {number}: indented code')
+                prose = unquote_markdown(line)
+                yield prose, prose
+                continue
+        yield line, re.sub(r'[^\r\n]', ' ', line)
+    if fence:
+        raise ValueError('unclosed fence')
+
+
 def mask_code(text):
-    """Keep offsets stable while separating code examples from live HTML."""
+    """Keep offsets stable while separating inline code examples from live HTML."""
     def blank(value):
         return re.sub(r'[^\r\n]', ' ', value)
-
-    lines = []
-    fence = None
-    for line in text.splitlines(keepends=True):
-        if fence:
-            lines.append(blank(line))
-            if fence.fullmatch(line.strip()):
-                fence = None
-            continue
-        opening = re.match(r'[ \t]*(~{3,}|`{3,})', line)
-        if opening:
-            marker = opening[1]
-            fence = re.compile(marker[0] + '{' + str(len(marker)) + ',}')
-            lines.append(blank(line))
-        else:
-            lines.append(line)
 
     # A shorter or longer run inside a span is literal, not a closing delimiter.
     def inline(block):
@@ -448,7 +475,7 @@ def mask_code(text):
         result.append(block[pos:])
         return ''.join(result)
 
-    blocks = re.split(r'(\r?\n[ \t]*\r?\n)', ''.join(lines))
+    blocks = re.split(r'(\r?\n[ \t]*\r?\n)', text)
     masked = ''.join(inline(block) for block in blocks)
     return re.sub(r'(?<!\\)((?:\\\\)*)\\<', r'\1  ', masked)
 
@@ -475,8 +502,14 @@ def text_links(source, name, check):
     """Accept the site's Markdown subset and flag unparsed link syntax."""
     refs = []
     if name.endswith('.md'):
-        source = unquote_markdown(source)
-        masked = mask_code(source)
+        try:
+            lines = list(markdown_lines(source))
+        except ValueError as error:
+            check('md-subset', name, False, str(error))
+            return None
+        check('md-subset', name, True, '')
+        source = ''.join(line for line, _ in lines)
+        masked = mask_code(''.join(mask for _, mask in lines))
         # Keep code in the Markdown and bare URL scans. Only hide literal HTML openers.
         prose = list(source)
         for match in re.finditer(r'<(?:a|img|source)\s', source, re.I):
@@ -725,6 +758,8 @@ def main():
                 wiring(name, page, files, check)
         elif suffix in ('.md', '.txt'):
             refs = text_links(source, name, check)
+            if refs is None:
+                continue
             references(name, refs, files, pages, check)
             if name == 'blog/hail-2.md':
                 check('older-link', name, refs.count('hail-1.html') == 1, 'missing older post')
