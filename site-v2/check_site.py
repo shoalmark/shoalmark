@@ -57,7 +57,13 @@ def candidates(value):
 
 URL_ATTRIBUTES = {'href', 'xlink:href', 'src', 'poster', 'action', 'formaction',
                   'cite', 'background', 'manifest'}
-TRAILING = '.,;:!?)'
+URL_METADATA = {
+    'og:url', 'twitter:image', 'twitter:image:src', 'twitter:player', 'twitter:player:stream',
+    *(f'og:{media}{suffix}' for media in ('image', 'video', 'audio')
+      for suffix in ('', ':url', ':secure_url')),
+}
+WHOLE_ADDRESS = re.compile(r'(?:[a-z][a-z0-9+.-]*:)?//\S+', re.I)
+TRAILING = '.,;:!?)"\'”’»'
 ADDRESS = re.compile(r"""(?:[a-z][a-z0-9+.-]*:)?//[^\s"'<>()]+""", re.I)
 CSS_REFERENCE = re.compile(
     r'''(?:\burl\s*\(\s*|@import\s*)(?:"([^"]*)"|'([^']*)')|\burl\s*\(\s*([^\s'")]+)''',
@@ -173,6 +179,7 @@ class Page(HTMLParser):
             self.stack.append(node)
         if len(a) != len(attrs):
             self.mismatches.append('duplicate attribute on ' + tag)
+        metadata_url = False
         if tag == 'meta':
             if a.get('name', '').lower() == 'theme-color':
                 self.theme_colors.append(a.get('content', '').strip().lower())
@@ -180,6 +187,8 @@ class Page(HTMLParser):
                 if attr not in a:
                     continue
                 key = a[attr].lower()
+                if key.strip() in URL_METADATA:
+                    metadata_url = True
                 required = 'property' if key.startswith(('og:', 'article:')) else 'name'
                 if key.startswith(('og:', 'article:', 'twitter:')) or key == 'description':
                     if (not in_head or attr != required or ('name' in a and 'property' in a)
@@ -187,8 +196,6 @@ class Page(HTMLParser):
                         self.bad_meta.append(key)
                 if in_head:
                     self.meta.setdefault(key, []).append(a.get('content', ''))
-                    if key in ('og:video', 'og:image'):
-                        self.refs.append(a.get('content', ''))
         if tag == 'link':
             self.links.append(a)
             if not in_head:
@@ -205,10 +212,14 @@ class Page(HTMLParser):
             value = value or ''
             if key in URL_ATTRIBUTES or (tag == 'object' and key == 'data'):
                 self.refs.append(value)
+            elif key == 'content' and metadata_url:
+                self.refs.append(value.strip())
             elif key == 'ping':
                 self.refs.extend(value.split())
             elif key in ('srcset', 'imagesrcset'):
                 self.refs.extend(candidates(value))
+            elif WHOLE_ADDRESS.fullmatch(value.strip()):
+                self.refs.append(value.strip())
             else:
                 self.refs.extend(url.rstrip(TRAILING) for url in ADDRESS.findall(value))
                 if key == 'style':
@@ -391,11 +402,60 @@ def wiring(name, page, files, check):
               not any('products.css' in ref for ref in page.refs), styles)
 
 
+def unquote_markdown(text):
+    return re.sub(r'(?m)^[ \t]*(?:>[ \t]*)+', '', text)
+
+
+def mask_code(text):
+    """Keep offsets stable while separating code examples from live HTML."""
+    def blank(value):
+        return re.sub(r'[^\r\n]', ' ', value)
+
+    lines = []
+    fence = None
+    for line in text.splitlines(keepends=True):
+        if fence:
+            lines.append(blank(line))
+            if fence.fullmatch(line.strip()):
+                fence = None
+            continue
+        opening = re.match(r'[ \t]*(~{3,}|`{3,})', line)
+        if opening:
+            marker = opening[1]
+            fence = re.compile(marker[0] + '{' + str(len(marker)) + ',}')
+            lines.append(blank(line))
+        else:
+            lines.append(line)
+
+    # A shorter or longer run inside a span is literal, not a closing delimiter.
+    def inline(block):
+        runs = list(re.finditer(r'`+', block))
+        next_run = {}
+        ends = {}
+        for run in reversed(runs):
+            if run[0] in next_run:
+                ends[run.start()] = next_run[run[0]]
+            next_run[run[0]] = run.end()
+        result = []
+        pos = 0
+        for run in runs:
+            start = run.start()
+            if start >= pos and start in ends:
+                result.extend((block[pos:start], blank(block[start:ends[start]])))
+                pos = ends[start]
+        result.append(block[pos:])
+        return ''.join(result)
+
+    blocks = re.split(r'(\r?\n[ \t]*\r?\n)', ''.join(lines))
+    masked = ''.join(inline(block) for block in blocks)
+    return re.sub(r'(?<!\\)((?:\\\\)*)\\<', r'\1  ', masked)
+
+
 class MarkdownHTML(Page):
     """Collect HTML references and mask parsed tags before scanning Markdown prose."""
 
     def __init__(self, source):
-        self.prose = list(source)
+        self.tags = []
         super().__init__(source)
 
     def handle_starttag(self, tag, attrs):
@@ -406,17 +466,29 @@ class MarkdownHTML(Page):
                 or re.search(r'\](?:\(|:)\s*\Z', self.source[:start])):
             return
         super().handle_starttag(tag, attrs)
-        self.prose[start:start + len(raw)] = ' ' * len(raw)
+        self.tags.append((start, start + len(raw)))
 
 
 def text_links(source, name, check):
     """Accept the site's Markdown subset and flag unparsed link syntax."""
     refs = []
     if name.endswith('.md'):
-        raw = MarkdownHTML(source)
-        check('base', name, raw.root.find('.//base') is None, 'base element')
-        refs.extend(raw.refs)
-        source = ''.join(raw.prose)
+        source = unquote_markdown(source)
+        masked = mask_code(source)
+        # Keep code in the Markdown and bare URL scans. Only hide literal HTML openers.
+        prose = list(source)
+        for match in re.finditer(r'<(?:a|img|source)\s', source, re.I):
+            if masked[match.start()] != '<':
+                prose[match.start()] = ' '
+        has_base = False
+        for block in re.finditer(r'(?:^[^\S\n]*\S[^\n]*(?:\n|\Z))+', masked, re.M):
+            raw = MarkdownHTML(block[0])
+            has_base |= raw.root.find('.//base') is not None
+            refs.extend(raw.refs)
+            for start, end in raw.tags:
+                prose[block.start() + start:block.start() + end] = ' ' * (end - start)
+        check('base', name, not has_base, 'base element')
+        source = ''.join(prose)
 
     def collect(match):
         refs.append(match[1].strip('<>'))
@@ -626,8 +698,7 @@ def main():
             versions.append('\n'.join(as_read(value) for node in reader.root.iter()
                                       for value in node.attrib.values()))
         elif suffix == '.md':
-            unquoted = re.sub(r'(?m)^[ \t]*(?:>[ \t]*)+', '', text)
-            versions.append(as_read(html.unescape(unquoted)))
+            versions.append(as_read(html.unescape(unquote_markdown(text))))
         elif suffix == '.txt':
             versions.append(as_read(text))
         for token in ('German Bight', 'wreck', 'workbench', 'preview.png', 'hreflang'):

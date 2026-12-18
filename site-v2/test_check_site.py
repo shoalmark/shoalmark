@@ -213,6 +213,18 @@ def mutations():
     yield 'orphan', '404-head', error, '</header>', '</header>Draft'
     marker = '**TL;DR:**'
     for name, rule, insertion in [
+        ('quoted', 'relative', '> <video\n>   src="lost.mp4" controls></video>'),
+        ('quoted-img', 'relative', '> <img\n> src="lost.png" alt="Photo">'),
+        ('quoted-nested', 'relative', '>> <img\n>> src="lost.png" alt="Photo">'),
+        ('list-wrapped', 'relative', '- <img\n  src="lost.png" alt="Photo">'),
+        ('quoted-oneline', 'relative', '> <img src="lost.png" alt="Photo">'),
+        ('code-script', 'relative', 'Use `<script>` here.\n\n<video src="lost.mp4"></video>'),
+        ('code-style', 'relative', 'Use `<style>` here.\n\n<audio src="lost.mp3"></audio>'),
+        ('code-comment', 'relative', 'Use `<!--` to start a comment.\n\n<video src="lost.mp4"></video>'),
+        ('code-textarea', 'relative', 'Use `<textarea>` for input.\n\n<video src="lost.mp4"></video>'),
+        ('fence-script', 'relative', '```html\n<script>\n```\n\n<video src="lost.mp4"></video>'),
+        ('block-reset', 'relative', '<!--\n\n<video src="lost.mp4"></video>'),
+        ('tilde-reset', 'relative', '~~~html\n<style>\n~~~\n<audio src="lost.mp3"></audio>'),
         ('rawmedia', 'relative', '<video src="missing.mp4"></video>'),
         ('raw-poster', 'relative', '<video poster="missing.png"></video>'),
         ('raw-audio', 'relative', '<audio src="missing.mp3"></audio>'),
@@ -227,6 +239,17 @@ def mutations():
     ]:
         yield name, rule, MD, marker, insertion + '\n\n' + marker
 
+    for name, rule, address in [
+        ('meta-comma', 'absolute', BASE + 'assets/og-card.png,'),
+        ('meta-paren', 'absolute', BASE + 'assets/og-card.png)'),
+        ('meta-root-missing', 'relative', '/assets/missing.png'),
+    ]:
+        yield name, rule, HOME, '</head>', (
+            f'<meta property="og:image:secure_url" content="{address}"></head>')
+    yield 'player-stream', 'relative', HOME, '</head>', (
+        '<meta name="twitter:player:stream" content="missing.mp4"></head>')
+    yield 'whole-value', 'absolute', HOME, '<body ', f'<body data-card="{BASE}assets/og-card.png." '
+
 
 def controls():
     yield 'srcpair', HOME, '<img ', (
@@ -235,6 +258,19 @@ def controls():
     marker = '**TL;DR:**'
     yield 'md-image-ok', MD, marker, '![x](../assets/og-card.png)\n\n' + marker
     yield 'raw-ok', MD, marker, '<img src="../assets/og-card.png" alt="">\n\n' + marker
+    for name, insertion in [
+        ('md-codespan', 'Write `<img src="diagram.png">` in a page.'),
+        ('md-fence', '```html\n<video src="clip.mp4"></video>\n```'),
+        ('escape', r'Show \<video src="sample.mp4"> here.'),
+        ('span-video', 'Use `<video src="demo.mp4">` here.'),
+        ('quoted-ok', '> <img\n> src="../assets/og-card.png" alt="">'),
+        ('double-span', 'Use `` ` <img src="example.png"> `` here.'),
+        ('tilde-fence', '> ~~~html\n> <audio src="example.mp3"></audio>\n> ~~~'),
+    ]:
+        yield name, MD, marker, insertion + '\n\n' + marker
+    yield 'meta-ok', HOME, '</head>', (
+        '<meta property="og:image:secure_url" content="https://shoalmark.tools/assets/og-card.png"></head>')
+    yield 'quoted-url', HOME, '</main>', '<p title="See “https://shoalmark.tools/products/”.">x</p></main>'
     yield 'ping-empty', HOME, '<a ', '<a ping '
 
 
