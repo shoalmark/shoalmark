@@ -246,6 +246,16 @@ def mutations():
     ]:
         yield name, rule, HOME, '</head>', (
             f'<meta property="og:image:secure_url" content="{address}"></head>')
+    for name, rule, tag in [
+        ('ms-tile', 'relative', '<meta name="msapplication-TileImage" content="/mstile-144x144.png">'),
+        ('ms-config', 'relative', '<meta name="msapplication-config" content="/browserconfig.xml">'),
+        ('itemprop-image', 'relative', '<meta itemprop="image" content="/assets/missing.png">'),
+        ('meta-foreign', 'absolute',
+         '<meta name="msapplication-config" content="https://invalid.example/browserconfig.xml">'),
+        ('meta-dot', 'relative', '<meta http-equiv="custom" content=" ./favicon.ico, ">'),
+        ('meta-parent', 'relative', '<meta property="custom" content="../missing.png">'),
+    ]:
+        yield name, rule, HOME, '</head>', tag + '</head>'
     yield 'player-stream', 'relative', HOME, '</head>', (
         '<meta name="twitter:player:stream" content="missing.mp4"></head>')
     yield 'whole-value', 'absolute', HOME, '<body ', f'<body data-card="{BASE}assets/og-card.png." '
@@ -268,6 +278,8 @@ def controls():
         ('tilde-fence', '> ~~~html\n> <audio src="example.mp3"></audio>\n> ~~~'),
     ]:
         yield name, MD, marker, insertion + '\n\n' + marker
+    yield 'meta-prose-ok', HOME, '</head>', (
+        '<meta name="keywords" content="See /products/ for the tracker."></head>')
     yield 'meta-ok', HOME, '</head>', (
         '<meta property="og:image:secure_url" content="https://shoalmark.tools/assets/og-card.png"></head>')
     yield 'quoted-url', HOME, '</main>', '<p title="See “https://shoalmark.tools/products/”.">x</p></main>'

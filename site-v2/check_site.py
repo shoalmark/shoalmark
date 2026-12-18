@@ -62,6 +62,7 @@ URL_METADATA = {
     *(f'og:{media}{suffix}' for media in ('image', 'video', 'audio')
       for suffix in ('', ':url', ':secure_url')),
 }
+META_ADDRESS = re.compile(r'(?:\.{0,2}/|[a-z][a-z0-9+.-]*://)\S*', re.I)
 WHOLE_ADDRESS = re.compile(r'(?:[a-z][a-z0-9+.-]*:)?//\S+', re.I)
 TRAILING = '.,;:!?)"\'”’»'
 ADDRESS = re.compile(r"""(?:[a-z][a-z0-9+.-]*:)?//[^\s"'<>()]+""", re.I)
@@ -212,7 +213,8 @@ class Page(HTMLParser):
             value = value or ''
             if key in URL_ATTRIBUTES or (tag == 'object' and key == 'data'):
                 self.refs.append(value)
-            elif key == 'content' and metadata_url:
+            elif (tag == 'meta' and key == 'content'
+                  and (metadata_url or META_ADDRESS.fullmatch(value.strip()))):
                 self.refs.append(value.strip())
             elif key == 'ping':
                 self.refs.extend(value.split())
