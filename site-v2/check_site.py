@@ -126,6 +126,11 @@ class Page(HTMLParser):
     CDATA_CONTENT_ELEMENTS = ('script', 'style')
     RCDATA_CONTENT_ELEMENTS = ()
 
+    def set_cdata_mode(self, elem, **kwargs):
+        # Newer parsers also request this directly for plaintext.
+        if elem in self.CDATA_CONTENT_ELEMENTS:
+            super().set_cdata_mode(elem, **kwargs)
+
     def __init__(self, source):
         super().__init__()
         self.source = source
@@ -441,7 +446,11 @@ def markdown_lines(text):
                 fence = re.compile(run[0] + '{' + str(len(run)) + r',}[ \t]*')
             else:
                 # List continuations in this subset use fewer than four columns.
-                if content.strip() and re.match(r' {4}| {0,3}\t', content):
+                # Each quote marker consumes at most one following space.
+                inner = content
+                while quote := re.match(r' {0,3}> ?', inner):
+                    inner = inner[quote.end():]
+                if inner.strip() and re.match(r' {4}| {0,3}\t', inner):
                     raise ValueError(f'line {number}: indented code')
                 prose = unquote_markdown(line)
                 yield prose, prose

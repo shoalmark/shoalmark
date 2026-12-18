@@ -223,11 +223,15 @@ def mutations():
         ('23-quote', '> - ```html\n>   <video src="lost.mp4"></video>\n>   ```'),
         ('fence-unclosed', '```html\n<video src="clip.mp4"></video>'),
         ('tilde-fence', '> ~~~html\n> <audio src="example.mp3"></audio>\n> ~~~'),
+        ('c6-quote-indent-script', '>     <script>\n> <video src="lost.mp4"></video>'),
         ('indent-then-live', '    Use <style> here\n<video src="lost.mp4"></video>'),
         ('tab-code', '\tcode'),
         ('indented-fence', '  ~~~html\nsample\n  ~~~'),
     ]:
         yield name, 'md-subset', MD, marker, insertion + '\n\n' + marker
+    yield 'pt-before-body-end', 'relative', HOME, '</body>', (
+        '<plaintext><img src="lost.png" alt=""></plaintext></body>')
+    yield 'pt-clean-end', 'markup', HOME, '</body>', '<plaintext>note</body>'
     for name, tag in [
         ('textarea-markup', '<textarea><img src="lost.png" alt=""></textarea>'),
         ('iframe-markup', '<iframe title="x" src="/"><img src="lost.png" alt=""></iframe>'),
