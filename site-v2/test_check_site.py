@@ -211,7 +211,25 @@ def mutations():
     yield 'deep-install', '404-root', error, 'href="/index.html#install"', 'href="index.html#install"'
     yield 'deep-image', '404-root', error, '</header>', '<img srcset="favicon.ico 2x"></header>'
     yield 'orphan', '404-head', error, '</header>', '</header>Draft'
+    yield 'space', 'end-tag', HOME, '</p>', '</ p>'
+    for name, insertion in [
+        ('C7-close', '<p>Example</ p>'),
+        ('C7-stray', '</ x>'),
+        ('end-tab', '<p>Example</\tp>'),
+        ('end-space-both', '<p>Example</ p >'),
+        ('end-div-space', '<div>Example</ div>'),
+    ]:
+        yield name, 'end-tag', HOME, '</main>', insertion + '</main>'
     marker = '**TL;DR:**'
+    for name, insertion in [
+        ('C4-raw', 'German <em>Bight</em>'),
+        ('C4-link', 'German [Bight](index.html)'),
+        ('history-link', 'German <a href="index.html">Bight</a>'),
+        ('md-star', 'Off the German *Bight*.'),
+        ('md-code-word', 'Off the German `Bight`.'),
+        ('md-strike', 'German ~~Bight~~'),
+    ]:
+        yield name, 'forbidden-German-Bight', MD, marker, insertion + '\n\n' + marker
     for name, insertion in [
         ('10-list', '- ```html\n  <b>sample</b>\n  ```\n\n<video src="lost.mp4"></video>'),
         ('10-ordered', '1. ~~~sh\n   echo ok\n   ~~~\n\n<audio src="lost.mp3"></audio>'),
@@ -289,6 +307,16 @@ def mutations():
 
 
 def controls():
+    yield 'space-controls', HOME, '</p>', '</p >'
+    for name, insertion in [
+        ('C7-close-ok', '<p>Example</p>'),
+        ('end-newline-after', '<p>Example</p\n>'),
+        ('end-attr', '<p>Example</p class="x">'),
+        ('end-upper', '<p>Example</P>'),
+        ('end-selfclose', '<p>Example</p/>'),
+        ('end-empty', '<p>Example</></p>'),
+    ]:
+        yield name, HOME, '</main>', insertion + '</main>'
     yield 'srcpair', HOME, '<img ', (
         '<img srcset="https://shoalmark.tools/favicon.ico, /assets/og-card.png 2x" ')
     yield 'title-period', HOME, '</main>', '<p title="See https://shoalmark.tools/products/.">x</p></main>'
@@ -296,6 +324,8 @@ def controls():
     yield 'md-image-ok', MD, marker, '![x](../assets/og-card.png)\n\n' + marker
     yield 'raw-ok', MD, marker, '<img src="../assets/og-card.png" alt="">\n\n' + marker
     for name, insertion in [
+        ('md-under', 'A _work_bench for agents.'),
+        ('md-link-ok', 'See [the products](../products/) page.'),
         ('list-continued-ok', '- A step\n  continued here.'),
         ('fence-top-ok', '```html\n<video src="clip.mp4"></video>\n```'),
         ('md-codespan', 'Write `<img src="diagram.png">` in a page.'),

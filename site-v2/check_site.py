@@ -140,6 +140,7 @@ class Page(HTMLParser):
         self.starts = {}
         self.ends = {}
         self.mismatches = []
+        self.bad_end_tags = []
         self.meta = {}
         self.bad_meta = []
         self.outside_head = []
@@ -171,6 +172,17 @@ class Page(HTMLParser):
         # Keep document order, including text after an inline element or comment.
         if node.tag not in ('script', 'style'):
             self.text_parts.append(data)
+
+    def parse_endtag(self, i):
+        if not self.cdata_elem and self.rawdata[i + 2:i + 3].isspace():
+            # A space after the slash starts a bogus comment, not a close.
+            self.bad_end_tags.append(self.getpos())
+            end = self.rawdata.find('>', i + 2)
+            if end < 0:
+                end = len(self.rawdata)
+            self.handle_comment(self.rawdata[i + 2:end])
+            return min(end + 1, len(self.rawdata))
+        return super().parse_endtag(i)
 
     def handle_endtag(self, tag):
         if tag in VOID:
@@ -413,6 +425,17 @@ def wiring(name, page, files, check):
         styles = page.targets('stylesheet')
         check('404-styles', name, styles == ['/css/site3.css'] and
               not any('products.css' in ref for ref in page.refs), styles)
+
+
+def markdown_inline_text(text):
+    """Read inline content for legacy words, keeping the original for link checks."""
+    text = re.sub(r'!?\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])', r'\1', text)
+    text = re.sub(r'(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)', r'\2', text, flags=re.S)
+    text = re.sub(r"""</?[A-Za-z](?:[^<>"']|"[^"]*"|'[^']*')*>""", '', text)
+    text = re.sub(r'(?:\*{1,3}|~~)(?=\S)|(?<=\S)(?:\*{1,3}|~~)', '', text)
+    # Keep underscores between word characters, including runs in identifiers.
+    text = re.sub(r'(?<!\w)_+(?=\S)|(?<=\S)_+(?!\w)', '', text)
+    return as_read(html.unescape(text))
 
 
 def unquote_markdown(text):
@@ -742,7 +765,9 @@ def main():
             versions.append('\n'.join(as_read(value) for node in reader.root.iter()
                                       for value in node.attrib.values()))
         elif suffix == '.md':
-            versions.append(as_read(html.unescape(unquote_markdown(text))))
+            unquoted = unquote_markdown(text)
+            versions.append(as_read(html.unescape(unquoted)))
+            versions.append(markdown_inline_text(unquoted))
         elif suffix == '.txt':
             versions.append(as_read(text))
         for token in ('German Bight', 'wreck', 'workbench', 'preview.png', 'hreflang'):
@@ -751,6 +776,7 @@ def main():
         if name in pages:
             page = pages[name]
             check('base', name, page.root.find('.//base') is None, 'base element')
+            check('end-tag', name, not page.bad_end_tags, page.bad_end_tags)
             check('event-handler', name, not page.handlers, page.handlers)
             local_content(name, page, check)
             refresh = any(meta.get('http-equiv', '').strip().lower() == 'refresh'
