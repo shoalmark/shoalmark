@@ -1,6 +1,14 @@
+**The bitter pill**
+
+Agents require executable contracts, not drifting prose found in dead docs. I learned that using the tracker (v0.20.3) every day for three months. It still works - we still file evidence with it. But prose rules drift across sessions, while hail records hand-offs, checks, and human authority directly in Git, and your repository permissions enforce what an agent can execute. The tracker stays available as-is; new work goes to hail.
+
+This repository will be retired. New work goes to hail: [shoalmark/hail](https://github.com/shoalmark/hail) and [shoalmark.tools](https://shoalmark.tools/).
+
 # shoalmark
 
-Since the tracker cut of 27 November 2026, the tool team's trackers are kept in the organisation's repository, [`shoalmark/org`](https://github.com/shoalmark/org), at `teams/tool/work-tracker/`, and these links show them as they stood at the cut.
+> **Project status:** `shoalmark` (`v0.20.3`) is the earlier Markdown work-item tracker, maintained as-is. New development has moved to **`hail v0.2.0`** — the open protocol, deterministic CLI, and agent skills for coordinating AI agents over plain text in a separate Git record: see [shoalmark.tools](https://shoalmark.tools/), [shoalmark/hail](https://github.com/shoalmark/hail), and [shoalmark/skills](https://github.com/shoalmark/skills).
+
+*Note: since the tracker cut of 27 November 2026, the internal tool team's trackers moved out of this repository; links below show how they stood at the cut.*
 
 ## Get a better-performing human Owner.
 

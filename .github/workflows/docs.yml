@@ -71,7 +71,9 @@ jobs:
       - id: deployment
         uses: actions/deploy-pages@v5
   cloudflare:
-    if: github.event.repository.private == false && github.event_name != 'pull_request'
+    # The tracker stays at main fb2062a3 as the docs run started by hand on 3 Dec 2026 deployed it; start no new run.
+    # The tag v0.20.3 carries its older workflow, so no run of this file deploys tracker.shoalmark.tools.
+    if: github.ref == 'refs/tags/v0.20.3' && github.event.repository.private == false && github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-24.04
     permissions: {contents: read}
